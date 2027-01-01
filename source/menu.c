@@ -2,6 +2,7 @@
 #include "gametext.h"
 #include "menu.h"
 #include <stddef.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -14,25 +15,29 @@ static const Settings defaults = {CFG_VERSION, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 
 Settings set;
 char level_name[64][24];
 int level_count, menu_level, saved_level;
+bool menu_continue;
 static int slot_pick;
 static bool erasing;
 
+static bool read_settings(const char *path) {
+	Settings s = defaults;
+	FILE *f = fopen(path, "rb");
+	bool ok = f && fread(&s, 1, sizeof s, f) >= offsetof(Settings, lite3d) && (s.version == CFG_VERSION || s.version == 1);
+	if (f) fclose(f);
+	if (!ok) return false;
+	set = s;
+	if (s.version == 1) set.version = CFG_VERSION, set.weapon = OWN_WEAPON, set.foes = FOES_LEVEL, set.layout = 0; // the old test setup
+	return true;
+}
 void settings_load(void) {
 	set = defaults;
-	Settings s = defaults;
-	FILE *f = fopen(CFG, "rb");
-	if (f && fread(&s, 1, sizeof s, f) >= offsetof(Settings, lite3d) && (s.version == CFG_VERSION || s.version == 1)) {
-		set = s;
-		if (s.version == 1) set.version = CFG_VERSION, set.weapon = OWN_WEAPON, set.foes = FOES_LEVEL, set.layout = 0; // the old test setup
-	}
-	if (f) fclose(f);
+	if (!read_settings(CFG)) read_settings(CFG ".bak");
 }
-void settings_save(void) {
-	FILE *f = fopen(CFG, "wb");
-	if (f) fwrite(&set, sizeof set, 1, f), fclose(f);
-}
+void settings_save(void) { write_safely(CFG, &set, sizeof set); }
 
 static const char *const ITEMS[IT_VASE + 2] = {"fists", "pistol", "shotgun", "rifle", "katana", "bat", "bottle", "vase", "level's own"};
+// what is in your hand or under the crosshair; ITEMS above is the setting and has no room for all of these
+static const char *const NAMES[IT_COUNT] = {"fists", "pistol", "shotgun", "rifle", "katana", "bat", "bottle", "vase", "club", "pipe", "object"};
 static const char *const FOES[FOES_COUNT] = {"none", "fists", "pistols", "shotguns", "rifles", "bats", "mixed", "level's own"};
 static const char *const ONOFF[] = {"OFF", "ON"};
 static const char *const FLIP[] = {"NORMAL", "FLIPPED"};
@@ -92,7 +97,8 @@ static bool enter_code(void) {
 static const char *const SPEED[] = {"50%", "75%", "100%", "125%", "150%", "200%"};
 static const char *const DEAD[] = {"small", "normal", "large"};
 static const char *const HANDS[] = {"R takes", "L takes"};
-static const char *const JUMPS[] = {"D-PAD UP", "B", "TOUCH", "AUTO-HOP"};
+static const char *const OFFON[] = {"ON", "OFF"}; // for a setting stored the other way round
+static const char *const JUMPS[] = {"D-PAD UP", "B", "TOUCH", "AUTO-HOP", "L (DPAD THROWS)"};
 static const char *const CROSS[] = {"CROSS", "DOT", "OFF"};
 static const char *const TINT[] = {"none", "warm", "cool", "green", "amber"};
 
@@ -121,12 +127,13 @@ static const Row input_rows[] = {
 	{"Look speed", &set.look, 6, SPEED, 0, "Gyro and Y A X B"},
 	{"Circle Pad dead zone", &set.pad, 3, DEAD, 0, "How far to push before moving"},
 	{"Trigger", &set.lefty, 2, HANDS, 0, "The other trigger throws"},
-	{"Jump", &set.jump, 4, JUMPS, 0, "Which button jumps"},
+	{"Jump", &set.jump, 5, JUMPS, 0, "L jumps: any D-pad press throws"},
 	RUN("Restart level", DO_RESTART, "Start this level over"),
 	RUN("Quit to piOS", DO_MENU, "Leave the level for the menu"),
 };
 static const char *const UNMUTE[] = {"ON", "OFF"};
 static const Row play_rows[] = {
+	ONOFF_ROW("Quick continue", quick, "superhot.exe skips to the level"),
 	{"Replay after a level", &set.no_replay, 2, UNMUTE, 0, "Your run at full speed"},
 	{"Endless enemies", &set.waves, 2, ONOFF, NEEDS_RESTART, "The level's enemies keep coming"},
 	{"Challenge", &set.chal, CHALS, CHAL_NAMES, NEEDS_RESTART, "Sets its own modifiers"},
@@ -141,6 +148,8 @@ static const Row play_rows[] = {
 	RUN("Restart level", DO_RESTART, "Start this level over"),
 };
 static const Row gfx_rows[] = {
+	ONOFF_ROW("Battery saver", cap30, "Half the frame rate, 30 at most"),
+	{"Spinning objects", &set.nospin, 2, OFFON, 0, "Fans and turntables turn"},
 	ONOFF_ROW("Lighter 3D", lite3d, "In 3D, skip corners, bloom, AA"),
 	ONOFF_ROW("Anti-aliasing", aa, "Heavy: smoother edges"),
 	ONOFF_ROW("Sharp 2D (800 wide)", hires, "Only with 3D off, not with AA"),
@@ -183,6 +192,8 @@ static const struct { const char *name; const Row *row; int n; } pages[] = {
 	{"INPUT", input_rows, N(input_rows)}, {"PLAY", play_rows, N(play_rows)}, {"GFX", gfx_rows, N(gfx_rows)}, {"AUDIO", audio_rows, N(audio_rows)},
 	{"DEV", test_rows, N(test_rows)}, {"FILES", file_rows, N(file_rows)}};
 #define PAGES N(pages)
+#define DEV_PAGE 4
+static bool hidden(int page) { return page == DEV_PAGE && !set.devkit; }
 #define SHOWN 8 // rows of a page visible at once, from console row 3
 
 static int page, sel, top_row, view; // view: 0 the pages, else a file being read
@@ -201,6 +212,7 @@ static void draw_credits(void) {
 	ui_center(5, UI_GREY, "by SUPERHOT Team");
 	ui_center(8, UI_GREY, "3DS port for personal use");
 	ui_center(9, UI_GREY, "gizmo564");
+	ui_center(11, UI_GREY, "version " VERSION);
 }
 
 static void draw_pause(void) {
@@ -213,6 +225,7 @@ static void draw_pause(void) {
 	}
 	ui_frame("SETTINGS");
 	for (int i = 0, c = 1; i < PAGES; c += strlen(pages[i].name) + 2, i++) {
+		if (hidden(i)) { c -= strlen(pages[i].name) + 2; continue; }
 		char tab[12];
 		snprintf(tab, sizeof tab, " %s ", pages[i].name);
 		if (i == page) ui_mark(c, 1, tab); else ui_text(c, 1, UI_GREY, "%s", tab);
@@ -257,19 +270,22 @@ int pause_step(u32 down, const touchPosition *touch) {
 		if (down & KEY_R) turn = 1;
 		if ((down & KEY_TOUCH) && touch->py < 32) {
 			for (int i = 0, c = 1; i < PAGES; c += strlen(pages[i].name) + 2, i++)
-				if (touch->px >= c * 8 && touch->px < (c + (int)strlen(pages[i].name) + 2) * 8) turn = (i - page + PAGES) % PAGES;
+				if (hidden(i)) c -= strlen(pages[i].name) + 2;
+				else if (touch->px >= c * 8 && touch->px < (c + (int)strlen(pages[i].name) + 2) * 8) turn = (i - page + PAGES) % PAGES;
 		}
+		if (turn && hidden((page + turn) % PAGES)) turn = turn == 1 ? 2 : PAGES - 2; // step over it
 		if (turn) page = (page + turn) % PAGES, sel = top_row = 0, dirty = true;
 		int n = pages[page].n;
 		if (down & (KEY_DUP | KEY_CPAD_UP)) sel = (sel + n - 1) % n, dirty = true;
 		if (down & (KEY_DDOWN | KEY_CPAD_DOWN)) sel = (sel + 1) % n, dirty = true;
 		if ((down & KEY_TOUCH) && touch->py >= 48 && touch->py < 48 + SHOWN * 16) {
 			int i = top_row + (touch->py - 48) / 16;
-			if (i < n) sel = i, choose = true;
+			// a first tap only selects a setting, so a stray touch cannot change it
+			if (i < n) choose = i == sel || !pages[page].row[i].value, sel = i, dirty = true;
 		}
 		if (sel < top_row) top_row = sel;
 		if (sel >= top_row + SHOWN) top_row = sel - SHOWN + 1;
-		int step = down & (KEY_DLEFT | KEY_CPAD_LEFT) ? -1 : down & (KEY_DRIGHT | KEY_CPAD_RIGHT) ? 1 : 0;
+		int step = down & KEY_DLEFT ? -1 : down & KEY_DRIGHT ? 1 : 0; // not the Circle Pad: too easy to nudge
 		const Row *r = &pages[page].row[sel];
 		if (choose || (down & KEY_A)) step = 1, choose = true;
 		if (step && r->value) {
@@ -332,8 +348,10 @@ static void draw_main(void) {
 		int top = level_pick - 4 < 0 ? 0 : level_pick - 4;
 		if (top > level_count - 9) top = level_count > 9 ? level_count - 9 : 0;
 		for (int i = top; i < level_count && i < top + 9; i++) {
-			char line[32];
-			snprintf(line, sizeof line, " %02d %-16s %c", i + 1, level_name[i], save_has_cleared(slot_now, i) ? '*' : ' ');
+			char line[40], best[12] = "";
+			float t = save_best_time(i);
+			if (t > 0) snprintf(best, sizeof best, "%d:%04.1f", (int)t / 60, fmodf(t, 60));
+			snprintf(line, sizeof line, " %02d %-16s %c %6s", i + 1, level_name[i], save_has_cleared(slot_now, i) ? '*' : ' ', best);
 			if (i == level_pick) ui_mark(2, 2 + i - top, line); else ui_text(2, 2 + i - top, UI_WHITE, "%s", line);
 		}
 	} else if (open_file == F_SAVES + 1) {
@@ -368,7 +386,7 @@ int main_step(u32 down, const touchPosition *touch) {
 	u32 keys = down & (KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B);
 	if (keys && !open_file) {
 		code = keys & secret[code] ? code + 1 : (keys & KEY_DUP ? 1 : 0);
-		if (code == 10) { rocket = true; code = 0; pick = F_ROCKET; menu_dirty = true; return DO_NOTHING; }
+		if (code == 10) { rocket = true; set.devkit = 1; settings_save(); code = 0; pick = F_ROCKET; menu_dirty = true; return DO_NOTHING; }
 	}
 	if (open_file) {
 		int step = 0;
@@ -390,14 +408,14 @@ int main_step(u32 down, const touchPosition *touch) {
 			saved_level = slots[slot_now].level;
 		}
 		else if (step) level_pick = (level_pick + step + level_count) % level_count, menu_dirty = true;
-		else if (open_file == F_LEVELS + 1 && (down & KEY_A)) done = DO_START, menu_level = level_pick;
+		else if (open_file == F_LEVELS + 1 && (down & KEY_A)) done = DO_START, menu_level = level_pick, menu_continue = false;
 		else if (down & (KEY_B | KEY_A | KEY_START)) open_file = 0, menu_dirty = true;
 	} else {
 		if (down & (KEY_DUP | KEY_CPAD_UP)) pick = (pick + n - 1) % n, menu_dirty = true;
 		if (down & (KEY_DDOWN | KEY_CPAD_DOWN)) pick = (pick + 1) % n, menu_dirty = true;
 		if (down & (KEY_A | KEY_START)) {
 			menu_dirty = true;
-			if (pick == F_PLAY) done = DO_START, menu_level = saved_level;
+			if (pick == F_PLAY) done = DO_START, menu_level = saved_level, menu_continue = true;
 			else if (pick == F_QUIT) done = DO_QUIT;
 			else if (pick == F_SETTINGS) { in_settings = true; pause_open(); page = 1; pause_step(0, touch); return DO_NOTHING; }
 			else open_file = pick + 1, frame = 0, level_pick = saved_level, slot_pick = slot_now;
@@ -427,6 +445,7 @@ void hud_draw(const Hud *h, bool force) {
 	char now[200];
 	snprintf(now, sizeof now, "%.1f %d %d %d %d %d %d%d%d %d %d %.0f %.1f %.1f", h->timer, h->held, h->ammo, h->target, h->enemies, h->ending, h->aimed, h->hit, h->done,
 	         said_count, h->swap * 1000 + h->score, set.fps ? h->fps : 0, set.fps ? h->cpu : 0, set.fps ? h->gpu : 0);
+	if (h->aim_swap) strcat(now, " A");
 	if (!force && !strcmp(now, last)) return;
 	strcpy(last, now);
 	ui_begin(GFX_BOTTOM);
@@ -436,20 +455,21 @@ void hud_draw(const Hud *h, bool force) {
 		for (int i = 0; i < nheard; i++) ui_text(2, 2 + i, i == nheard - 1 ? UI_WHITE : UI_GREY, "> %.34s", heard[i]);
 		if (!nheard) ui_text(2, 2, UI_GREY, "> %s", h->level);
 		ui_rule(6);
-		ui_text(2, 7, UI_WHITE, "holding  %s", ITEMS[h->held]);
+		ui_text(2, 7, UI_WHITE, "holding  %s", NAMES[h->held]);
 		if (h->held == IT_PISTOL || h->held == IT_SHOTGUN || h->held == IT_RIFLE)
 			ui_text(2, 8, UI_WHITE, "ammo     %d%s", h->ammo > 0 ? h->ammo : 0, h->ammo > 0 ? "" : "  - throw it");
 		if (h->score >= 0) ui_text(2, 9, UI_GREY, "down     %d", h->score);
 		else ui_text(2, 9, UI_GREY, "enemies  %d", h->enemies);
 		if (h->target >= 0) {
 			char take[40];
-			snprintf(take, sizeof take, " R  take %s ", ITEMS[h->target]);
+			snprintf(take, sizeof take, " %c  take %s ", set.lefty ? 'L' : 'R', NAMES[h->target]);
 			if (h->aimed || h->held == IT_FIST) ui_mark(2, 10, take);
 		}
-		if (h->swap) ui_text(24, 9, UI_WHITE, "L+R swap");
+		if (h->aim_swap) ui_mark(2, 11, " press L + R together: SWAP BODIES ");
+		else if (h->swap) ui_text(2, 11, UI_WHITE, "aim at someone: L + R swaps bodies");
 		if (h->timer >= 0) ui_text(24, 7, UI_WHITE, "time %7.2f", h->timer);
 		if (h->hit) ui_mark(2, 11, " YOU WERE HIT - R to restart ");
-		else if (h->done) ui_text(2, 11, UI_WHITE, "all down - take the pyramid");
+		else if (h->done && !h->swap) ui_text(2, 11, UI_WHITE, "all down - take the pyramid");
 		if (set.fps) ui_text(2, 12, UI_GREY, "%3.0f fps  cpu %4.1f gpu %4.1f ms", h->fps, h->cpu, h->gpu);
 		if (!h->sound) ui_text(2, 12, UI_GREY, "no sound (no DSP firmware)");
 		ui_text(2, 13, UI_GREY, "C:\\LEVELS\\%s", h->level);

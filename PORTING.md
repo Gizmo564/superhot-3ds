@@ -1,6 +1,6 @@
 # Porting a SUPERHOT game to the 3DS: what this project taught
 
-Written from the SUPERHOT port (version 0.16.0) for a later Mind Control Delete port. It holds no game content.
+Written from the SUPERHOT port (version 1.0.0) for a later Mind Control Delete port. It holds no game content.
 
 **What is not known:** nothing here was checked against Mind Control Delete's files. Treat every statement about
 "the game" as a statement about the original SUPERHOT, and verify it again.
@@ -79,3 +79,14 @@ Written from the SUPERHOT port (version 0.16.0) for a later Mind Control Delete 
   shade codes). Start, end, duration and curve are on _Camera.prefab. See tools/tunnel.py.
 - Level endings can do more than SUPER HOT: grep the FlowControl scripts for DisconnectPrompter,
   DisconnectStaticFadeToBlack and LoadNextLevelWithTunnels before calling a level finished.
+
+## Learned between 0.16.0 and 1.0.0
+
+- The game has scenes that are not in the level list's play flow (the cyberspace walks): list every scene a flow
+  script can load before saying the port is complete.
+- The ASCII look is cheap here: draw the room to a hidden render target and show a 64 x 24 grid of its
+  brightness. Geometry needs no texture work.
+- Spinning decorations: lift them out of the static rooms into their own meshes, share a triangle budget between
+  them and cull each one. One level has 160.
+- Enemies and props baked into a room mesh as set dressing can trap live enemies. Check what is inside what.
+- A save that cannot be half written (temporary file, then rename, keep a .bak) is worth doing early.

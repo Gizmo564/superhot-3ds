@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # converts the game's own sounds to the 3DS audio chip's 4-bit format (DSP-ADPCM)
 #   python3 tools/adpcm.py      (run from port/; needs ffmpeg and numpy)
-import os, struct, subprocess
+import glob, os, struct, subprocess
 import numpy as np
 
 RATE = 32000
@@ -16,9 +16,19 @@ SOUNDS = {  # name: (files played one after another, seconds kept); names as in 
     "throw": (["wpn_pistol_throw.wav"], 0.7), "pickup": (["R_Melee_pickup.ogg"], 0.7), "swing": (["R_Bat_swing.ogg"], 0.6),
     "slash": (["katana_swing_1.wav"], 0.6), "thud": (["R_Bat_hit.ogg"], 0.7), "cut": (["katana_hit.wav"], 0.7),
     "break": (["glass_break.ogg"], 1.0), "clank": (["gun_bounce_off_wall.wav"], 0.5),
+    # the walks through cyberspace (source/walk.c)
+    "cy_in": (["CyberTunnelsIn.ogg"], 12), "cy_arrive": (["CyberAutoWalkEnd.ogg"], 4),
+    "cy_close": (["CyberCageClose.ogg"], 4), "cy_shape": (["CyberShaping.ogg"], 10), "cy_shaped": (["CyberShapingEnd.ogg"], 4),
+    "cy_ping": (["R_Terminal_redping.*"], 1), "cy_roar": (["R_Roar.*"], 12), "cy_wrong": (["R_Glitch_0.wav"], 2),
+    "cy_denied": (["BrainCopyProgressInterruptedLast.*"], 3), "cy_last": (["Hotswitch_Used_End.ogg"], 4),
+    "cy_appear": (["CyberCagePlayerAppear.ogg"], 5), "cy_wind": (["R_Wind_low_ominous_loop.*"], 12),
+    "cy_open": (["CyberCageOpenDoor.ogg"], 4), "cy_boot": (["piOSLaunchBroken.ogg"], 5), "cy_logo": (["piOSShowLogoBroken.ogg"], 5),
+    "cy_punch": (["WishToGoBackPunch.ogg"], 1.5), "cy_final": (["WishToGoBackPunchFinal.ogg"], 4),
 }
 
 def pcm(name):
+    if name.endswith(".*"):
+        name = os.path.basename(sorted(glob.glob(SRC + glob.escape(name[:-2]) + ".[wo][ag][vg]"))[0])
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", SRC + name, "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"],
                          check=True, capture_output=True).stdout
     return np.frombuffer(raw, "<i2").astype(int)

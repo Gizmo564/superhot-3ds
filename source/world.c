@@ -20,6 +20,7 @@ void world_set_doors(bool open) { doors_open = open; }
 // panes of glass come first: broken ones stop blocking, and enemies look through the rest
 static uint32_t pane[MAX_PANES][2], npanes, glass_end;
 static bool pane_gone[MAX_PANES], see_through;
+static int8_t pane_door[MAX_PANES]; // the door a pane is set in, plus one (0: in a wall)
 static int last_tri;
 static int pane_at(uint32_t tri) {
 	for (uint32_t k = 0; k < npanes; k++)
@@ -36,7 +37,11 @@ void game_glass(int n, uint32_t range[][2]) {
 	}
 }
 bool game_pane_broken(int k) { return pane_gone[k]; }
-static bool glass_skip(uint32_t i) { return see_through || pane_gone[pane_at(i)]; }
+static bool glass_skip(uint32_t i) {
+	int k = pane_at(i);
+	return see_through || pane_gone[k] || (doors_open && pane_door[k]); // it has swung away with its door
+}
+int game_pane_door(int k) { return pane_door[k] - 1; }
 // the gate triangles come last; once the gates open they stop blocking
 #define SKIP(i) ((doors_open && (i) >= door_first) || ((i) < glass_end && glass_skip(i)))
 
@@ -292,7 +297,7 @@ static struct { int kind, model; float p[3]; } level_item[MAX_ITEMS];
 static struct { bool here, used; int model; float p[3]; } secret; // the terminal
 static bool gated = true;
 static int ride = -1;          // which moving part is the subway train
-static float car_lo[3], car_hi[3], car_hinge[2]; // its box where it was built, and what it turns about
+static float car_lo[3], car_hi[3], car_hinge[2], car_yaw; // its box where it was built (turned by car_yaw), and what it turns about
 #define DRIVE_KEYS 9
 static float drive_span, drive_key[DRIVE_KEYS][3]; // a vehicle pulling up: x, z and turn still to go (span 0: none)
 static bool headshot;          // the last room: only a shot to the head is allowed
@@ -300,6 +305,10 @@ static char nohead[48], nothrow[48];
 static const char *nag;        // what to say the next time it is asked
 static float ride_time;        // game seconds since the level began
 static bool swap_story;        // this level's script gives you the body swap
+#define MAX_SEE 32
+static float see[MAX_SEE][6]; // bars: solid to walk into, but the swap aims through them
+static int nsee;
+static bool through_bars;
 static int swap_rule;
 static bool again;             // endless: enemies of this level keep coming back
 static unsigned mods;
@@ -365,7 +374,6 @@ static void prize_shot(const float *from, const float *dir, float near) {
 	if (t > 0 && off < near * near && clear_line(from, prize)) taken = 0;
 }
 static Pose pose_of(const Enemy *e);
-static float lean_of(const Enemy *e);
 
 // ---------------- things that can be picked up ----------------
 typedef struct { bool live, rest, thrown; int kind, ammo; float p[3], v[3], yaw, tilt, spin; int model; bool placed; float safe; } Item; // placed: still as the level put it; safe: just knocked loose
@@ -452,9 +460,14 @@ static void disarm(Enemy *e, const float *toward) {
 	e->weapon = IT_FIST; // fists, until he gets to a gun
 }
 
+static void set_clip(Enemy *e, int clip);
+static int flinches;
+static void flinch(Enemy *e) { set_clip(e, CLIP_STUN + flinches++ % 3); } // StunVariants: the three in turn
+
 static void stagger(Enemy *e, float seconds, const float *from) {
 	seconds *= MOD(LONGSTUN) ? 2 : MOD(SHRTSTUN) ? 0.5f : 1;
 	e->stun = e->stun_len = seconds;
+	flinch(e);
 	disarm(e, from);
 	e->cool = fmaxf(e->cool, seconds + 0.3f);
 }
@@ -488,6 +501,7 @@ static bool may_hold(int kind) {
 
 const Player *game_player(void) { return &me; }
 
+static Enemy *grabbable(const float *eye, const float *fw);
 // what you would take: something you are looking at, or lying just ahead of your feet
 int game_target(const float eye[3], const float fw[3]) {
 	int best = -1;
@@ -505,10 +519,13 @@ int game_target(const float eye[3], const float fw[3]) {
 	}
 	me.target = best < 0 ? -1 : item[best].kind;
 	me.aimed = best >= 0 && score < 0.35f;
+	const Enemy *e = grabbable(eye, fw); // offered on the bottom screen the same way
+	if (e) me.target = e->weapon, me.aimed = true;
 	return best;
 }
 
-static Enemy *aimed_at(const float *eye, const float *fw, float reach);
+static Enemy *aimed_at(const float *eye, const float *fw, float reach, float wide);
+static Enemy *swap_target(const float *eye, const float *fw);
 bool game_take(const float eye[3], const float fw[3]) {
 	int i = game_target(eye, fw);
 	if (i < 0 || hit || !may_hold(item[i].kind)) return false;
@@ -535,11 +552,18 @@ bool game_secret(const float eye[3], const float fw[3]) {
 	return true;
 }
 
+// the enemy whose weapon you could take from his hands: wider than a punch, and from just outside his melee range
+static Enemy *grabbable(const float *eye, const float *fw) {
+	int k = me.held;
+	if (hit || MOD(NOTAKEDOWNS) || !(k == IT_FIST || (is_gun(k) && me.ammo <= 0))) return NULL;
+	Enemy *e = aimed_at(eye, fw, 2.4f, 0.6f);
+	return e && e->weapon != IT_FIST && may_hold(e->weapon) ? e : NULL;
+}
+
 bool game_snatch(const float eye[3], const float fw[3]) {
 	int k = me.held;
-	if (hit || MOD(NOTAKEDOWNS) || !(k == IT_FIST || (is_gun(k) && me.ammo <= 0))) return false;
-	Enemy *e = aimed_at(eye, fw, 1.9f);
-	if (!e || e->weapon == IT_FIST || !may_hold(e->weapon)) return false;
+	Enemy *e = grabbable(eye, fw);
+	if (!e) return false;
 	if (k != IT_FIST) { // the empty gun drops
 		float p[3] = {eye[0] + fw[0] * 0.4f, eye[1] - 0.4f, eye[2] + fw[2] * 0.4f};
 		add_item(k, me.ammo, p);
@@ -548,6 +572,7 @@ bool game_snatch(const float eye[3], const float fw[3]) {
 	me.raise = 1; me.swing = -1; me.anim = -1; held_for = 0; cool = 0.15f;
 	e->weapon = IT_FIST;
 	e->stun = e->stun_len = 1.0f;
+	flinch(e);
 	time_shift(0.2f, 0.5f);
 	emit(SND_PICKUP, eye);
 	return true;
@@ -613,15 +638,38 @@ static void shoot(const float *eye, const float *fw) {
 }
 
 // an enemy under the crosshair: the nearest one the ray passes through
-static Enemy *aimed_at(const float *eye, const float *fw, float reach) {
+// how far you can see that way
+static float sight(const float *eye, const float *fw, float reach) {
+	float o[3] = {eye[0], eye[1], eye[2]}, gone = 0;
+	for (int pass = 0; pass < 64 && gone < reach; pass++) {
+		float d = world_ray(o, fw, reach - gone, 0), p[3];
+		for (int k = 0; k < 3; k++) p[k] = o[k] + fw[k] * d;
+		int i = 0;
+		while (through_bars && i < nsee && !(p[0] > see[i][0] && p[0] < see[i][3] && p[1] > see[i][1] && p[1] < see[i][4] && p[2] > see[i][2] && p[2] < see[i][5])) i++;
+		if (!through_bars || i == nsee || gone + d >= reach) return gone + d;
+		for (int k = 0; k < 3; k++) o[k] = p[k] + fw[k] * 0.02f;
+		gone += d + 0.02f;
+	}
+	return reach;
+}
+
+// who the swap would take: a generous aim, and through bars
+static Enemy *swap_target(const float *eye, const float *fw) {
+	through_bars = true;
+	Enemy *e = aimed_at(eye, fw, 30, 0.8f);
+	through_bars = false;
+	return e && !e->entering && e->appear >= 1 ? e : NULL;
+}
+
+static Enemy *aimed_at(const float *eye, const float *fw, float reach, float wide) {
 	Enemy *near = NULL;
-	float flat = fw[0] * fw[0] + fw[2] * fw[2] + 1e-6f, nearest = reach, wall = world_ray(eye, fw, reach, 0);
+	float flat = fw[0] * fw[0] + fw[2] * fw[2] + 1e-6f, nearest = reach, wall = sight(eye, fw, reach);
 	for (int j = 0; j < nspawn; j++) {
 		Enemy *e = &enemy[j];
 		if (!e->alive || !e->present || e->appear < 1) continue;
 		float t = fmaxf(0, ((e->p[0] - eye[0]) * fw[0] + (e->p[2] - eye[2]) * fw[2]) / flat);
 		float x = eye[0] + fw[0] * t - e->p[0], y = eye[1] + fw[1] * t - e->p[1], z = eye[2] + fw[2] * t - e->p[2];
-		if (t < nearest && t < wall + 0.4f && hypotf(x, z) < 0.45f && y > -0.1f && y < 2.0f) { nearest = t; near = e; }
+		if (t < nearest && t < wall + 0.4f && hypotf(x, z) < wide && y > -0.1f && y < 2.0f) { nearest = t; near = e; }
 	}
 	return near;
 }
@@ -658,7 +706,7 @@ static bool melee(const float *eye, const float *fw) {
 			float d[3] = {it->p[0] - eye[0], it->p[1] - eye[1], it->p[2] - eye[2]}, t = dot(d, fw);
 			if (it->live && !it->rest && t > 0 && t < 3.0f && dot(d, d) - t * t < 0.3f * 0.3f) smash(it);
 		}
-	Enemy *e = aimed_at(eye, fw, reach);
+	Enemy *e = aimed_at(eye, fw, reach, 0.45f);
 	if (k == IT_FIST && MOD(NOTAKEDOWNS)) e = NULL;
 	bool prize_hit = aimed_at_prize(eye, fw, reach);
 	bool window = !e && world_ray(eye, fw, reach, 0) < reach && smash_glass(eye);
@@ -692,7 +740,7 @@ bool game_attack(const float eye[3], const float fw[3]) {
 	if (hit || game_hover()) return false;
 	if (headshot && game_standing() && !at_a_head(eye, fw)) { nag = nohead; return false; }
 	if (finale && fstage == LAST_STAGE && cool <= 0) { // UltraPower: whoever you look at breaks, however far
-		Enemy *e = aimed_at(eye, fw, 100);
+		Enemy *e = aimed_at(eye, fw, 100, 0.45f);
 		if (e) { shatter(e, fw, (float[3]){e->p[0], e->p[1] + 1.25f, e->p[2]}); cool = 0.4f; return true; }
 	}
 	int k = me.held;
@@ -757,8 +805,8 @@ static void update_items(float whole, const float *feet) {
 				Enemy *e = &enemy[j];
 				if (!e->alive || !e->present || it->p[1] < e->p[1] || it->p[1] > e->p[1] + 1.9f || hypotf(it->p[0] - e->p[0], it->p[2] - e->p[2]) > 0.4f) continue;
 				emit(SND_THUD, it->p);
-				if (sharp(it->kind) || MOD(KILTHROW)) shatter(e, it->v, it->p);
-				else stagger(e, 2.0f, feet);
+				if (sharp(it->kind) || MOD(KILTHROW) || (e->stun > 0 && e->hurt >= 2)) shatter(e, it->v, it->p);
+				else { e->hurt += e->stun > 0 || !e->hurt; stagger(e, 2.0f, feet); }
 				if (breakable(it->kind)) smash(it);
 				else { it->v[0] *= -0.12f; it->v[2] *= -0.12f; it->v[1] = 1.5f; it->thrown = false; }
 				break;
@@ -805,12 +853,12 @@ int game_items(ItemDraw *out) {
 		const Enemy *e = &enemy[i];
 		if (!e->alive || !e->present || e->appear < 1 || e->weapon == IT_FIST) continue;
 		Pose p = pose_of(e);
-		float h[12], yc = cosf(e->yaw), ys = sinf(e->yaw), lean = lean_of(e), lc = cosf(lean), ls = sinf(lean);
+		float h[12], yc = cosf(e->yaw), ys = sinf(e->yaw);
 		for (int k = 0; k < 12; k++) h[k] = M->hand[p.a * 12 + k] + (M->hand[p.b * 12 + k] - M->hand[p.a * 12 + k]) * p.mix;
 		ItemDraw *d = &out[n++];
 		d->kind = e->weapon; d->held = true; d->model = 0;
-		for (int k = 0; k < 4; k++) { // hand, then the stagger's lean, then the enemy's turn and place
-			float x = h[k], y = h[4 + k] * lc - h[8 + k] * ls, z = h[4 + k] * ls + h[8 + k] * lc;
+		for (int k = 0; k < 4; k++) { // hand, then the enemy's turn and place
+			float x = h[k], y = h[4 + k], z = h[8 + k];
 			d->rows[k] = yc * x + ys * z + (k == 3 ? e->p[0] : 0);
 			d->rows[4 + k] = y + (k == 3 ? e->p[1] : 0);
 			d->rows[8 + k] = -ys * x + yc * z + (k == 3 ? e->p[2] : 0);
@@ -861,12 +909,14 @@ static int weapon_named(const char *w) {
 bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 	int nfoes = 0;
 	swap_story = false;
+	nsee = 0;
+	memset(pane_door, 0, sizeof pane_door);
 	bool cage = false, later = false;
 	char line[128], word[32];
 	memset(level_weapon, 0, sizeof level_weapon);
 	ncamps = 0;
 	ride = -1;
-	drive_span = 0; car_lo[0] = car_hi[0] = 0;
+	drive_span = 0; car_lo[0] = car_hi[0] = car_yaw = 0;
 	headshot = false; nag = NULL;
 	level_nitems = 0;
 	secret.here = secret.used = false;
@@ -894,12 +944,20 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 			else if (!strncmp(line, "script ", 7)) // TeleportPower: only these three scripts of ours
 				swap_story = strstr(line, "TheyAreYourTools") || strstr(line, "CezaryFall") || strstr(line, "TowerTop");
 			else if (sscanf(line, "ride %d", &ride) == 1) continue;
-		else if (sscanf(line, "crash %f %f %f %f %f %f %f %f", car_hinge, car_hinge + 1, car_lo, car_lo + 1, car_lo + 2, car_hi, car_hi + 1, car_hi + 2) == 8) continue;
+		else if (sscanf(line, "crash %f %f %f %f %f %f %f %f %f", car_hinge, car_hinge + 1, car_lo, car_lo + 1, car_lo + 2, car_hi, car_hi + 1, car_hi + 2, &car_yaw) >= 8) continue;
 			else if (!strncmp(line, "drive ", 6)) {
 				char *s = line + 6;
 				ride = strtol(s, &s, 10);
 				drive_span = strtof(s, &s);
 				for (int i = 0; i < DRIVE_KEYS * 3; i++) drive_key[0][i] = strtof(s, &s);
+			}
+			else if (!strncmp(line, "see ", 4)) {
+				float *s = see[nsee < MAX_SEE ? nsee : MAX_SEE - 1];
+				if (sscanf(line + 4, "%f %f %f %f %f %f", s, s + 1, s + 2, s + 3, s + 4, s + 5) == 6 && nsee < MAX_SEE) nsee++;
+			}
+			else if (!strncmp(line, "carry ", 6)) {
+				int pane, leaf;
+				if (sscanf(line + 6, "%d %d", &pane, &leaf) == 2 && pane >= 0 && pane < MAX_PANES) pane_door[pane] = leaf + 1;
 			}
 			else if (!strncmp(line, "headshot", 8)) headshot = true;
 			else if (!strncmp(line, "nohead ", 7)) snprintf(nohead, sizeof nohead, "%.*s", (int)strcspn(line + 7, "\r\n"), line + 7);
@@ -1423,7 +1481,7 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		float was = e->stun;
 		e->stun -= dt;
 		if (was > e->stun_len - 0.25f) world_move(e->p, sinf(e->yaw) * 1.6f * dt, cosf(e->yaw) * 1.6f * dt);
-		set_clip(e, CLIP_IDLE);
+		if (e->clip < CLIP_STUN || e->t >= M->clip[e->clip].length) set_clip(e, CLIP_IDLE); // flinch, then stand dazed
 		return;
 	}
 	float dx = feet[0] - e->p[0], dz = feet[2] - e->p[2], dist = hypotf(dx, dz) + 1e-6f;
@@ -1622,8 +1680,8 @@ bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw)
 	if (!game_swap_ready()) return false;
 	if (finale && jump_core(eye, fw)) return true;
 	if (finale && (fstage >= 4 || (fstage == 0 && !ftriggered))) return false;
-	Enemy *e = aimed_at(eye, fw, 30);
-	if (!e || e->entering || e->appear < 1) return false;
+	Enemy *e = swap_target(eye, fw);
+	if (!e) return false;
 	float mine[3] = {feet[0], feet[1], feet[2]}, my_yaw = atan2f(-fw[0], -fw[2]);
 	memcpy(feet, e->p, 12);
 	*yaw = e->yaw;
@@ -1632,6 +1690,7 @@ bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw)
 	float toward[3] = {feet[0] - mine[0], 0, feet[2] - mine[2]};
 	disarm(e, toward);
 	e->stun = e->stun_len = 1.0f;
+	flinch(e);
 	swap_wait = 3;
 	emit(SND_PICKUP, feet);
 	return true;
@@ -1646,8 +1705,8 @@ int game_swap_aim(const float eye[3], const float fw[3], float at[3], float body
 		return 2;
 	}
 	if (finale && (fstage >= 4 || (fstage == 0 && !ftriggered))) return 0;
-	Enemy *e = aimed_at(eye, fw, 30);
-	if (!e || e->entering || e->appear < 1) return 0;
+	Enemy *e = swap_target(eye, fw);
+	if (!e) return 0;
 	t = fmaxf(0, (e->p[0] - eye[0]) * fw[0] + (e->p[1] + 1.2f - eye[1]) * fw[1] + (e->p[2] - eye[2]) * fw[2]);
 	for (int k = 0; k < 3; k++) at[k] = eye[k] + fw[k] * t;
 	memcpy(body, e->p, 12);
@@ -1828,10 +1887,23 @@ static bool run_over(const float *feet) {
 	if (drive_span <= 0 || ride_time >= drive_span || car_hi[0] <= car_lo[0]) return false;
 	float off[3];
 	game_ride(off);
-	float qx = feet[0] - off[0] - car_hinge[0], qz = feet[2] - off[1] - car_hinge[1], s = sinf(off[2]), c = cosf(off[2]);
+	float qx = feet[0] - off[0] - car_hinge[0], qz = feet[2] - off[1] - car_hinge[1], s = sinf(off[2] + car_yaw), c = cosf(off[2] + car_yaw);
 	float x = car_hinge[0] + c * qx - s * qz, z = car_hinge[1] + s * qx + c * qz; // where you are, in the car's own frame
 	return x > car_lo[0] - RADIUS && x < car_hi[0] + RADIUS && z > car_lo[2] - RADIUS && z < car_hi[2] + RADIUS &&
 	       feet[1] < car_hi[1] - CAR_GRACE && feet[1] + 1.7f > car_lo[1];
+}
+
+// The subway train runs down whoever is in its way while it moves. The box is the train's own mesh where the level
+// was built; the game itself has no such rule. Its pit does have one (killTrigger): going down there kills you.
+static bool train_hits(const float *p, float pad) {
+	if (ride < 0 || drive_span > 0 || ride_time >= 6.6f) return false;
+	float off[3];
+	game_ride(off);
+	return p[0] > -3.52f - pad && p[0] < -0.51f + pad && p[2] > -106.46f + off[1] - pad && p[2] < -12.27f + off[1] + pad &&
+	       p[1] < 0.13f && p[1] + 1.7f > -4;
+}
+static bool on_the_track(const float *p) {
+	return ride >= 0 && drive_span <= 0 && p[0] > -4.15f && p[0] < 0.4f && p[1] < -3.8f && p[2] > -5.1f && p[2] < 22.7f;
 }
 
 // Bullet.HandleCollision: two bullets that meet destroy each other, unless one weapon fired both
@@ -1910,7 +1982,12 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 	}
 	if (MOD(ONEBULL) && is_gun(me.held) && me.ammo > 1) me.ammo = 1;
 	ride_time += dt;
-	if (run_over(feet) && !immortal && !CHEAT(GOD)) hit = true;
+	if ((run_over(feet) || train_hits(feet, RADIUS) || on_the_track(feet)) && !immortal && !CHEAT(GOD)) hit = true;
+	for (int i = 0; i < nspawn; i++) {
+		Enemy *e = &enemy[i];
+		float along[3] = {e->p[0], e->p[1], e->p[2] - 1}; // they are thrown the way it is going
+		if (e->alive && e->present && train_hits(e->p, 0.1f)) shatter(e, (float[3]){0, 0, 8}, along);
+	}
 	if (finale && !hit && mode != FOES_OFF) finale_update(dt > 0 ? dt : 0, feet);
 	update_items(dt, feet);
 	swap_wait -= dt;
@@ -2112,8 +2189,6 @@ int glow_vertices(Vtx *out, const float cam[3], const float (*light)[3], int n) 
 }
 
 // how far a staggered enemy is leaning back, radians
-static float lean_of(const Enemy *e) { return e->stun > 0 ? 0.35f * sinf(3.14159265f * unit01((e->stun_len - e->stun) / 0.6f)) : 0; }
-float game_lean(int i) { return lean_of(&enemy[i]); }
 
 // a soft round patch of dark on the floor under a point
 static Vtx *blot(Vtx *v, float x, float y, float z, float r, uint8_t dark) {

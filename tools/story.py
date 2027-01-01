@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The story scenes: read the game's scene scripts and its English words into romfs/story/NN.txt,
 where NN is the level the scene comes before. Run from port/."""
-import html, os, re, shutil, unicodedata
+import html, os, re, shutil, sys, unicodedata
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 RES = '../ExportedProject/Assets/Resources/'
 CODE = '../Assembly-CSharp/'
@@ -61,8 +62,77 @@ def scene(name):
         elif call == 'APPpopupflood':
             got = re.search(ARG, rest)
             out.append('V ' + said(got.group(1)))
-    if 'displayBetaEnding' in code:
-        out.append('E')  # back to the main menu, as the game does here
+    return out
+
+
+# the text the walks show (source/walk.c): what their triggers say, and the lines their timelines use
+WALK_LINES = ['piCyberSpace1_EFlowControlVariant_0.01.THE_SYSTEM_WILL_SET_YOU_FREE', 'piCyberSpace1_EFlowControlVariant_0.02.YOU_NEED_TO_BE_SHAPED',
+              'APProar.01.YOUR_MIND_IS_SOFTWARE', 'APProar.02.YOUR_BODY_IS_DISPOSABLE', 'APProar.03.THE_SYSTEM_WILL_SET_YOU_FREE',
+              'PRESS_TO_SUPER_INPUT_GAMEPAD', 'PRESS_FOR_HOT_INPUT_GAMEPAD', 'MOVE_TUTORIAL_INPUT_GAMEPAD',
+              'piCyberSpace1_EFlowControlVariant_1.01.YOU_ARE_STILL_WEAK_NOW_BACK_TO',
+              'piCyberSpace1_EFlowControlVariant_1.01.SOMETHING_IS_HOLDING_YOU_BACK',
+              'piCyberSpace1_EFlowControlVariant_1.02.YOU_MUST_SET_YOURSELF_FREE']
+
+
+def walk_text():
+    import functools, level as L  # the triggers stand in the scene
+    L.guid_map = functools.lru_cache(L.guid_map)
+    sc = L.Scene('piCyberSpace#1_E')
+    out = []
+    for _, script, go, body in sc.scripts():
+        if script not in ('CyberTextTrigger', 'CyberVoicesTextTrigger'):
+            continue
+        f = dict(re.findall(r'\n  (\w+): ?(.*)', body))
+        text = f.get('text', f.get('Text', ''))
+        if f.get('UseLocalizedText') == '1':
+            text = html.unescape(words[text])
+        text = re.sub(r'\^[CFM].|\^.\d?', '', plain(text.strip('"\' '))).replace('\n', ' ')
+        style = ('V' if script == 'CyberVoicesTextTrigger' else 'P' if f.get('isPrompter') == '1' else
+                 'F' if f.get('isFiglet') == '1' else 'R' if f.get('isRed') == '1' else 'D')
+        seconds = f.get('Timeout' if style == 'V' else 'destroyFigletAfter', '1')
+        out.append('T %.1f %s %s %s %s' % (sc.place(go)[0][2], style, f.get('delay', '0'), seconds, text))
+    for k, key in enumerate(WALK_LINES):
+        text = plain(html.unescape(words[key])).replace('\n', ' ').replace('[Left Stick]', '[Circle Pad]').replace('[Right Stick]', '[3DS]')
+        text = re.sub(r'\^[CFM].|\^.\d?', '', text)
+        out.append('S %d %s' % (k, text))
+    open(OUT + 'walk.txt', 'w').write('\n'.join(out) + '\n')
+
+
+def cipher():
+    """ReturnThroughCipherSpace.cs: the broken boot, the message, and the chat that ends in punches."""
+    def line(n):
+        key = next(k for k in words if k.startswith('ReturnThroughCipherSpace.%02d.' % n))
+        return plain(html.unescape(words[key])).replace('\n', ' ')
+    out = ['b', 'y ' + line(1), 'C', 'N ERROR', 'm ' + line(1), 'W 0.1', 'O ' + line(2), 'W 0.1']
+    for n, who in zip(range(3, 14), 'TMOTMOTMOTM'):
+        out.append('%s %s' % (who, line(n)))
+    out += ['z cy_ping', 'W 1', 'o', 'z cy_ping', 'W 0.5'] + ['W 0.2', 'z cy_punch'] * 5 + ['W 0.1', 'z cy_final', 'W 0.6']
+    return out
+
+
+def revisit(name):
+    """A repeat visit to the dog's room, which this port tells on screen: the chat, then the game's captions."""
+    code = open(CODE + name + '.cs', encoding='utf-8-sig').read()
+    out, lab = [], False
+    for m in re.finditer(r'\b(ChatIntro|AddCustomChatIntro|DisplayText|ShowNextScreenshot|ShowCurrentScreenshot|WaitRealtime)\(', code):
+        call, rest = m.group(1), code[m.end():]
+        if call == 'WaitRealtime':
+            w = re.match(r'\s*([\d.]+)f?\)', rest)
+            if w and lab:
+                out.append('W %s' % min(float(w.group(1)), 2))
+            continue
+        got = re.match(r'\s*' + ARG + (r'\s*,\s*' + ARG if call == 'AddCustomChatIntro' else ''), rest)
+        if not got:
+            continue
+        texts = [said(g) for g in got.groups() if g != '""']
+        if not texts:
+            continue
+        if 'ChatIntro' in call:
+            out += ['I INCOMING MESSAGE', 'C'] + ['T ' + t for t in texts]
+            lab = False
+        else:
+            out += ([] if lab else ['L']) + ['K'] + ['P ' + t for t in texts] + ['W 1']
+            lab = True
     return out
 
 
@@ -89,10 +159,18 @@ if __name__ == '__main__':
             waiting.setdefault(0, []).extend(scene('FirstLaunch'))
         elif where == '_SEGWAYSTUB':
             name = attr['addObject']
-            lines = credits() + last_words() if name == 'Credits' else scene(name)
+            # the game's error screen (GuruMeditation, 4 s) goes between the last fight and the credits
+            lines = ['Y'] + credits() + last_words() if name == 'Credits' else scene(name)
             waiting.setdefault(len(seen), []).extend(lines)
+        elif attr.get('flowControl') == 'LevelFlowControlCyber':
+            waiting.setdefault(len(seen), []).extend(cipher() + ['J 0'])
+        elif attr.get('flowControl') == 'LevelFlowControlCage':
+            waiting.setdefault(len(seen), []).extend(['J 1'])
+        elif attr.get('flowControl') in ('LevelFlowControlDog2', 'LevelFlowControlDog3'):
+            waiting.setdefault(len(seen), []).extend(revisit('TheyAreYourTools_C_2FlowControlVariant' + attr['flowControl'][-4:]))
         elif os.path.isdir('../build/levels/' + re.sub(r'\W+', '_', where)) and where not in seen:
             seen.append(where)
+    walk_text()
     # the tunnels: in after the opening chat, and out after the levels that disconnect you
     waiting[0] = waiting[0] + ['H in']
     for after in ('LetelTest#54', 'TirAlley', 'hallOfFame'):  # LoadNextLevelWithTunnelsWithoutScramble

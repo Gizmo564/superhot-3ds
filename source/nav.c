@@ -76,6 +76,17 @@ static int find(const float p[3], float *cx, float *cz) {
 	return found;
 }
 
+// generous: tables, counters and the edges the floor stops short of still count
+bool nav_near(const float p[3]) {
+	for (int i = 0; i < npolys; i++) {
+		if (p[0] < poly[i].x0 - 1.5f || p[0] > poly[i].x1 + 1.5f || p[2] < poly[i].z0 - 1.5f || p[2] > poly[i].z1 + 1.5f) continue;
+		if (p[1] - poly[i].y > 2.4f || p[1] - poly[i].y < -1.5f) continue;
+		float x, z;
+		if (closest(i, p[0], p[2], &x, &z) < 1.5f) return true;
+	}
+	return npolys == 0;
+}
+
 bool nav_snap(float p[3]) {
 	float x, z;
 	int i = find(p, &x, &z);

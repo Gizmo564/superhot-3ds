@@ -1,6 +1,7 @@
 // Three save files, kept together on the card. No 3DS calls.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define SLOTS 3
@@ -13,6 +14,10 @@ extern int slot_now;
 
 void saves_load(const char *path, int level_count); // also takes over the single save of older versions
 void saves_write(void);
+// writes beside the file and swaps it in, keeping the last good one as path.bak
+bool write_safely(const char *path, const void *data, size_t n);
+void save_time(int level, float seconds); // kept if it is this slot's fastest
+float save_best_time(int level);          // 0: none yet
 void saves_move(const char *path); // keep what is loaded, in another file
 void save_level(int level);     // you are now on this level
 void save_cleared(int level);

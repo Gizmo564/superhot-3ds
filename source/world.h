@@ -20,7 +20,7 @@ typedef struct { float x, y, z; uint8_t r, g, b, a; } Vtx;
 typedef struct { int16_t x, y, z, w; int8_t nx, ny, nz, nw; } PoseVtx; // millimetres, normal * 127
 typedef struct { uint32_t start, count; } Range;
 typedef struct { uint32_t first, n; float length; } Clip;
-enum { CLIP_IDLE, CLIP_WALK, CLIP_RUN, CLIP_AIM, CLIP_SHOOT, CLIP_PUNCH, CLIP_WALK_AIM, CLIP_RUN_AIM, CLIP_COUNT };
+enum { CLIP_IDLE, CLIP_WALK, CLIP_RUN, CLIP_AIM, CLIP_SHOOT, CLIP_PUNCH, CLIP_WALK_AIM, CLIP_RUN_AIM, CLIP_STUN, CLIP_COUNT = CLIP_STUN + 3 };
 typedef struct {
 	uint32_t nv, nshards, nframes;
 	const Range *shard;
@@ -67,7 +67,6 @@ bool game_secret(const float eye[3], const float fw[3]); // true once, when you 
 void game_hands(float dt, const float eye[3], const float fw[3]); // every frame, in game time
 float game_shift(void); // the time speed your last actions ask for
 int game_items(ItemDraw *out);
-float game_lean(int i);
 int game_item_count(int kind);
 void game_place_item(int kind, const float p[3]);
 void game_options(bool endless_ammo, bool bounce, bool muzzle_flash);
@@ -87,6 +86,7 @@ void world_set_doors(bool open);
 float world_ray(const float o[3], const float d[3], float max, float *ny); // d is unit length
 void game_glass(int n, uint32_t range[][2]); // breakable panes: first triangle and count, at the start of the collision
 bool game_pane_broken(int k);
+int game_pane_door(int k); // the door it travels with, or -1
 bool world_ground(const float feet[3], float *y);
 void world_move(float feet[3], float dx, float dz);
 void world_fall(float feet[3], float *vy, float dt);

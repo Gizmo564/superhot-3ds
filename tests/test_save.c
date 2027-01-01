@@ -8,6 +8,7 @@ static int fails;
 int main(void) {
 	const char *p = "/tmp/test.sav";
 	remove(p);
+	remove("/tmp/test.sav.bak");
 	saves_load(p, 29);
 	CHECK(!slots[0].used && slot_now == 0, "nothing saved yet");
 	int32_t old = 12;
@@ -27,6 +28,15 @@ int main(void) {
 	CHECK(slot_now == 1 && slots[1].level == 3 && slots[1].best == 9, "slot 2 keeps its level and best");
 	CHECK(save_has_cleared(1, 2) && save_has_cleared(1, 28) && !save_has_cleared(0, 2) && save_cleared_count(1) == 2, "cleared levels are per slot");
 	CHECK(slots[0].level == 12, "slot 1 is untouched");
+	save_pick(0);
+	save_time(4, 30.5f); save_time(4, 41); save_time(5, 12);
+	saves_load(p, 29);
+	CHECK(save_best_time(4) == 30.5f && save_best_time(5) == 12 && save_best_time(6) == 0, "the fastest time is kept");
+	save_level(7);
+	f = fopen(p, "wb"); fclose(f); // the console went off in the middle of a write
+	saves_load(p, 29);
+	CHECK(slots[0].used && save_best_time(4) == 30.5f, "a cut-off file falls back to the one before");
+	save_pick(1);
 	save_erase(1);
 	saves_load(p, 29);
 	CHECK(!slots[1].used && slots[0].used, "erasing one leaves the others");

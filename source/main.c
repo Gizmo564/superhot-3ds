@@ -23,8 +23,8 @@
 #include "crt.h"
 #include "splash.h"
 #include "ui.h"
+#include "walk.h"
 
-#define VERSION "0.19.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -185,6 +185,7 @@ static void voice_tune(int i, const float *ear, const float *right, float timePi
 // a long stereo piece, on two voices of its own
 #define MUSIC_CH VOICES
 #define MUSIC_RATE 22050
+#define HUM_STAGE 11 // Hall of Fame
 static struct { u8 *data; ndspWaveBuf buf; u16 coefs[16]; u32 samples; } side[2];
 
 void music_stop(void) {
@@ -219,7 +220,7 @@ void music_start(const char *name) {
 		ndspChnSetRate(MUSIC_CH + k, MUSIC_RATE);
 		ndspChnSetMix(MUSIC_CH + k, mix);
 		ndspChnSetAdpcmCoefs(MUSIC_CH + k, side[k].coefs);
-		side[k].buf = (ndspWaveBuf){.data_vaddr = side[k].data, .nsamples = side[k].samples, .adpcm_data = &silence};
+		side[k].buf = (ndspWaveBuf){.data_vaddr = side[k].data, .nsamples = side[k].samples, .adpcm_data = &silence, .looping = !strcmp(name, "hum")};
 		ndspChnWaveBufAdd(MUSIC_CH + k, &side[k].buf);
 	}
 }
@@ -251,6 +252,57 @@ static void play_sounds(const float *ear, const float *right, float timeScale, f
 	}
 	for (int i = 0; i < VOICES; i++)
 		if (voice_busy(i)) voice_tune(i, ear, right, timePitch);
+}
+
+// the walks through cyberspace have their own few sounds, read when first wanted
+#define WALK_CLIPS 24
+static struct { char name[12]; u8 *data; u16 coefs[16]; u32 samples; } walkClip[WALK_CLIPS];
+static ndspWaveBuf walkBuf[3];
+
+void walk_silence(int ch) {
+	if (!sound) return;
+	ndspChnWaveBufClear(ch);
+	voice[ch].buf = (ndspWaveBuf){0};
+}
+
+void walk_tune(int ch, float volume, float pitch) {
+	if (!sound) return;
+	float mix[12] = {0};
+	mix[0] = mix[1] = volume * set.volume / 8.0f;
+	ndspChnSetMix(ch, mix);
+	ndspChnSetRate(ch, CLIP_RATE * pitch);
+}
+
+void walk_sound(const char *name, int ch, float volume, float pitch) {
+	if (!sound) return;
+	int k = 0;
+	while (k < WALK_CLIPS && walkClip[k].data && strcmp(walkClip[k].name, name)) k++;
+	if (k == WALK_CLIPS) return;
+	if (!walkClip[k].data) {
+		char path[64], magic[4];
+		snprintf(path, sizeof path, "romfs:/snd/%s.adp", name);
+		FILE *f = fopen(path, "rb");
+		if (!f) return;
+		if (fread(magic, 4, 1, f) == 1 && fread(&walkClip[k].samples, 4, 1, f) == 1 && fread(walkClip[k].coefs, 2, 16, f) == 16) {
+			u32 bytes = walkClip[k].samples / 14 * 8;
+			walkClip[k].data = block(f, bytes);
+			DSP_FlushDataCache(walkClip[k].data, bytes);
+			snprintf(walkClip[k].name, sizeof walkClip[k].name, "%s", name);
+		}
+		fclose(f);
+		if (!walkClip[k].data) return;
+	}
+	walk_silence(ch);
+	ndspChnSetAdpcmCoefs(ch, walkClip[k].coefs);
+	walk_tune(ch, volume, pitch);
+	walkBuf[ch] = (ndspWaveBuf){.data_vaddr = walkClip[k].data, .nsamples = walkClip[k].samples, .adpcm_data = &silence, .looping = ch == 2};
+	ndspChnWaveBufAdd(ch, &walkBuf[ch]);
+}
+
+static void walk_forget(void) {
+	for (int ch = 0; ch < 3; ch++) walk_silence(ch);
+	for (int k = 0; k < WALK_CLIPS; k++)
+		if (walkClip[k].data) linearFree(walkClip[k].data), walkClip[k].data = NULL;
 }
 
 // the glowing things in the level
@@ -351,6 +403,11 @@ static void save_progress(int at) {
 	save_level(at);
 }
 
+// fans, wheels and turntables: each turns about its own axis, in game time (tools/spin.py)
+#define MAX_SPIN 256
+static struct { float pivot[3], axis[3], speed; Chunk c; } spin[MAX_SPIN];
+static int nspin;
+
 static void free_level(Level *l) {
 	for (u32 n = 0; n < l->n; n++) free_chunk(&l->chunks[n]);
 	free(l->chunks);
@@ -363,7 +420,22 @@ static const char *in_stage(const char *name) {
 	return path;
 }
 
+static void load_spin(const char *path) {
+	for (int k = 0; k < nspin; k++) free_chunk(&spin[k].c);
+	nspin = 0;
+	FILE *f = fopen(path, "rb"); // most levels have nothing that turns
+	uint32_t n = 0;
+	if (!f) return;
+	if (fread(&n, 4, 1, f) != 1 || n > MAX_SPIN) die("spin.bin damaged");
+	for (; nspin < (int)n; nspin++) {
+		if (fread(spin[nspin].pivot, 4, 7, f) != 7) die("spin.bin short");
+		read_chunk(&spin[nspin].c, f);
+	}
+	fclose(f);
+}
+
 static void load_stage(int which) {
+	walk_forget();
 	free_level(&level);
 	free_level(&shaded);
 	for (int k = 0; k < ndoors; k++) free_chunk(&door[k]);
@@ -377,6 +449,7 @@ static void load_stage(int which) {
 	nav_load(floor_map);
 	if (floor_map) fclose(floor_map);
 	load_lights(in_stage("lights.bin"));
+	load_spin(in_stage("spin.bin"));
 
 	FILE *f = fopen(in_stage("doors.bin"), "rb");
 	if (!f) die("doors.bin missing");
@@ -445,15 +518,29 @@ static void note(const char *a, const char *b, const char *c) {
 	ui_end();
 }
 
+// the last measured offset, so it need not be measured every time
+#define GYRO_FILE "sdmc:/superhot3ds-gyro.cfg"
+
 // ask for the console to be set down, then take two quiet seconds of readings
 static void calibration_screen(void) {
 	const char *a = "Set the 3DS down on a flat,", *b = "steady surface, then press A.";
-	note(a, b, "B skips this");
+	float last[3];
+	FILE *f = fopen(GYRO_FILE, "rb");
+	bool have = f && fread(last, sizeof last, 1, f) == 1;
+	if (f) fclose(f);
+	const char *other = have ? "Y reuses last one, B skips" : "B skips this";
+	note(a, b, other);
 	while (aptMainLoop()) {
 		gspWaitForVBlank();
 		hidScanInput();
 		u32 down = hidKeysDown();
 		if (down & KEY_B) break;
+		if (have && (down & KEY_Y)) {
+			biasX = last[0]; biasY = last[1]; biasZ = last[2];
+			calibrated = true;
+			warmup = 30; count = 0;
+			break;
+		}
 		if (!(down & KEY_A)) continue;
 		note(a, b, "measuring...");
 		float total[3] = {0, 0, 0};
@@ -478,12 +565,15 @@ static void calibration_screen(void) {
 		biasX = total[0] / 120; biasY = total[1] / 120; biasZ = total[2] / 120;
 		calibrated = true;
 		warmup = 30; count = 0;
+		float now[3] = {biasX, biasY, biasZ};
+		if ((f = fopen(GYRO_FILE, "wb"))) fwrite(now, sizeof now, 1, f), fclose(f);
 		break;
 	}
 }
 
 // ---- drawing ----
 static int uMvp;
+#define SWAP_FROM 12
 static Vtx *dyn;
 static int ndyn;
 static float cam[3], cr[3], cu[3], cf[3];
@@ -579,22 +669,33 @@ static void draw_arrivals(const C3D_Mtx *mvp) {
 }
 
 // see-through, so drawn after whatever stands behind it and without hiding anything itself
-static void draw_glass(void) {
+static void door_mtx(C3D_Mtx *m, const C3D_Mtx *mvp, int k) {
+	float open = game_doors(), off[3];
+	bool moving = k == game_ride(off);
+	float a = hinge[k][3] * open + (moving ? off[2] : 0), s = sinf(a), c = cosf(a), hx = hinge[k][0], hz = hinge[k][2];
+	object_mtx(m, mvp, hx - (c * hx + s * hz) + slide[k][0] * open + (moving ? off[0] : 0), slide[k][1] * open,
+	           hz - (-s * hx + c * hz) + slide[k][2] * open + (moving ? off[1] : 0), a, 1, 0);
+}
+
+static void draw_glass(const C3D_Mtx *mvp) {
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
 	C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_COLOR);
 	for (int k = 0; k < npanes; k++)
-		if (!game_pane_broken(k)) draw_chunk(&pane[k]);
+		if (!game_pane_broken(k)) {
+			int leaf = game_pane_door(k);
+			C3D_Mtx m;
+			if (leaf >= 0 && leaf < ndoors) door_mtx(&m, mvp, leaf); else Mtx_Copy(&m, mvp);
+			C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, &m);
+			draw_chunk(&pane[k]);
+		}
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, mvp);
 	C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
 }
 
 static void draw_actors(const C3D_Mtx *mvp, float tx, float ty) {
 	C3D_Mtx m;
-	float open = game_doors();
-	float off[3];
-	int train = game_ride(off);
 	for (int k = 0; k < ndoors; k++) {
-		float a = hinge[k][3] * open + (k == train ? off[2] : 0), s = sinf(a), c = cosf(a), hx = hinge[k][0], hz = hinge[k][2];
-		object_mtx(&m, mvp, hx - (c * hx + s * hz) + slide[k][0] * open + (k == train ? off[0] : 0), slide[k][1] * open, hz - (-s * hx + c * hz) + slide[k][2] * open + (k == train ? off[1] : 0), a, 1, 0);
+		door_mtx(&m, mvp, k);
 		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, &m);
 		draw_chunk(&door[k]);
 	}
@@ -614,7 +715,7 @@ static void draw_actors(const C3D_Mtx *mvp, float tx, float ty) {
 		int lod = 0;
 		float far = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
 		while (!set.detail && lod + 1 < LODS && far > lodFrom[lod + 1] * lodFrom[lod + 1]) lod++;
-		object_mtx(&m, mvp, p[0], p[1], p[2], yaw, 0.001f, game_lean(i)); // poses are stored in millimetres
+		object_mtx(&m, mvp, p[0], p[1], p[2], yaw, 0.001f, 0); // poses are stored in millimetres
 		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, gMvp, &m);
 		// the viewer and the light, seen from the enemy
 		float s = sinf(yaw), c = cosf(yaw), ex = cam[0] - p[0], ez = cam[2] - p[2];
@@ -846,6 +947,34 @@ static void sort_chunks(void) {
 
 static float crt; // seconds of loading card left
 static int nover; // vertices drawn over everything: dimming, words, crosshair, vignette
+static void draw_spin(const C3D_Mtx *mvp) {
+	for (int k = 0; k < nspin; k++) {
+		const float *p = spin[k].pivot, *u = spin[k].axis;
+		float a = set.nospin ? 0 : fmodf(spin[k].speed * game_time(), 6.2831853f), s = sinf(a), c = cosf(a);
+		float d[3] = {p[0] - cam[0], p[1] - cam[1], p[2] - cam[2]};
+		float e[3] = {spin[k].c.c[0] - p[0], spin[k].c.c[1] - p[1], spin[k].c.c[2] - p[2]};
+		float reach = spin[k].c.r + sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+		float z = d[0] * cf[0] + d[1] * cf[1] + d[2] * cf[2];
+		float x = d[0] * cr[0] + d[1] * cr[1] + d[2] * cr[2];
+		float y = d[0] * cu[0] + d[1] * cu[1] + d[2] * cu[2];
+		if (z < NEAR - reach || fabsf(x) > z + 1.8f * reach || fabsf(y) > z * 0.6f + 1.4f * reach) continue;
+		C3D_Mtx turn, m;
+		for (int i = 0; i < 3; i++) {
+			int j = (i + 1) % 3, l = (i + 2) % 3;
+			float row[3];
+			row[i] = c + u[i] * u[i] * (1 - c);
+			row[j] = u[i] * u[j] * (1 - c) - u[l] * s;
+			row[l] = u[i] * u[l] * (1 - c) + u[j] * s;
+			turn.r[i] = FVec4_New(row[0], row[1], row[2], p[i] - (row[0] * p[0] + row[1] * p[1] + row[2] * p[2]));
+		}
+		turn.r[3] = FVec4_New(0, 0, 0, 1);
+		Mtx_Multiply(&m, mvp, &turn);
+		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, &m);
+		draw_chunk(&spin[k].c);
+	}
+	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, mvp);
+}
+
 static void draw_eye(C3D_RenderTarget *target, float iod, float fovy, float tx, float ty) {
 	C3D_Mtx proj, view, mvp;
 	Mtx_PerspStereoTilt(&proj, fovy, C3D_AspectRatioTop, NEAR, FAR, iod, FOCUS, false);
@@ -873,10 +1002,11 @@ static void draw_eye(C3D_RenderTarget *target, float iod, float fovy, float tx, 
 		if (fabsf(y) > z * ty + c->r * sqrtf(1 + ty * ty)) continue;
 		draw_chunk(c);
 	}
+	draw_spin(&mvp);
 	C3D_CullFace(GPU_CULL_NONE);
 	draw_actors(&mvp, tx, ty);
 	draw_items(&mvp, tx, ty);
-	draw_glass();
+	draw_glass(&mvp);
 	set_buffer(dyn);
 	if (ndyn > nclear) C3D_DrawArrays(GPU_TRIANGLES, 0, ndyn - nclear);
 	if (nclear) {
@@ -1036,16 +1166,15 @@ static int ending_vertices(Vtx *v, float unit) {
 static const char *bye_track(int stage) {
 	return stage == 4 ? "bye4" : stage == 10 || stage == 11 ? "bye1" : stage == 18 ? "bye2" : NULL;
 }
-static float bye_length(int stage) { return stage == 4 || stage == 10 ? 23.5f : 7; }
+static float bye_length(int stage) { return stage == 4 || stage == 10 ? 13.2f : 2.5f; } // then out through the tunnel
 
 static int say_vertices(Vtx *v, const char *word, float unit);
 
-// torn bars of static, the red box, and a fade to black
+// torn bars of static and the red box
 static int bye_vertices(Vtx *v, float unit, int stage, float t) {
 	bool told = stage == 4 || stage == 10; // subway and alley say why
-	float fade = told ? (t - 14.5f) / 8.5f : (t - 0.7f) / 5.5f;
-	bool punch = told ? (t > 7 && t < 7.6f) || (t > 12.4f && t < 13) || t > 23 : t > 0.7f && t < 1.2f;
-	int bars = punch ? 70 : 3 + (fade > 0 ? fade * 60 : 0), n = 0;
+	bool punch = told ? (t > 7 && t < 7.6f) || t > 12.4f : (t > 0.7f && t < 1.2f) || t > 1.9f;
+	int bars = punch ? 70 : 3, n = 0;
 	unsigned seed = (unsigned)(t * 24);
 	for (int i = 0; i < bars; i++) {
 		unsigned r = (seed * 131u + i * 97u) * 2654435761u;
@@ -1053,7 +1182,6 @@ static int bye_vertices(Vtx *v, float unit, int stage, float t) {
 		float w = 10 + (r >> 8 & 255), h = 1 + (r >> 20 & 7);
 		n += screen_box(v + n, (int)(r % 440) - 40, (r >> 12) % 240, w, h, unit, r >> 24 & 1 ? 230 : r >> 25 & 127, punch ? 230 : 150);
 	}
-	if (fade > 0) n += screen_box(v + n, -100, -60, 600, 360, unit, 0, 255 * fminf(1, fade));
 	if (told && t > 9 && t < 12.4f) {
 		int red = n;
 		n += say_vertices(v + n, "UNAUTHORIZED ACCESS", unit);
@@ -1184,6 +1312,100 @@ static void set_view(int mode) {
 	if (right) C3D_RenderTargetSetOutput(right, GFX_TOP, GFX_RIGHT, flags);
 }
 
+// One walk through cyberspace: the rooms are drawn out of sight, then shown as the game shows them, in blocks.
+// False if the app is being closed.
+static bool run_walk(int which, float fovy) {
+	if (viewMode >= 0) { drop_targets(); gfxSetWide(false); gfxSet3D(false); gspWaitForVBlank(); }
+	walk_forget();
+	free_level(&level);
+	free_level(&shaded);
+	loaded = WALK_STAGE + which; // whatever comes next reads its own rooms again
+	load_level(&level, in_stage("level_full.bin"));
+	load_collision(in_stage("coll.bin"));
+	static Chunk extra[3]; // the cage's door, its back wall, the light
+	FILE *f = fopen(in_stage("extra.bin"), "rb");
+	if (!f) die("extra.bin missing");
+	for (int k = 0; k < 3; k++) read_chunk(&extra[k], f);
+	fclose(f);
+	C3D_RenderTarget *unseen = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24);
+	u8 *pixels = linearAlloc(400 * 240 * 3);
+	if (!unseen || !pixels) die("no video memory");
+
+	static u8 grid[WALK_ROWS][WALK_COLS], red[WALK_ROWS][WALK_COLS];
+	static const float speeds[6] = {0.5f, 0.75f, 1, 1.25f, 1.5f, 2};
+	walk_begin(which);
+	u64 last = svcGetSystemTick();
+	bool open = false, over = false;
+	while (!over && (open = aptMainLoop())) {
+		hidScanInput();
+		u32 down = hidKeysDown(), held = hidKeysHeld();
+		u64 now = svcGetSystemTick();
+		float dt = (now - last) / (float)SYSCLOCK_ARM11;
+		last = now;
+		if (dt > 0.1f) dt = 0.1f;
+		angularRate g;
+		hidGyroRead(&g);
+		calibrate(&g);
+		float look = speeds[set.look], dyaw = 0, dpitch = 0;
+		if (set.gyro && calibrated) {
+			float rx = (g.x - biasX) / dpsPerRaw, rz = (g.z - biasZ) / dpsPerRaw;
+			if (fabsf(rz) >= 1.5f) dyaw = (set.turnflip ? -1 : 1) * C3D_AngleFromDegrees(rz * dt) * look;
+			if (fabsf(rx) >= 1.5f) dpitch = (set.tiltflip ? 1 : -1) * C3D_AngleFromDegrees(rx * dt) * look;
+		}
+		circlePosition pad;
+		hidCircleRead(&pad);
+		float side = abs(pad.dx) > 20 ? pad.dx / 156.0f : 0, ahead = abs(pad.dy) > 20 ? pad.dy / 156.0f : 0;
+		float len = hypotf(side, ahead);
+		if (len > 1) side /= len, ahead /= len;
+		WalkView v;
+		over = walk_step(down, held, 1.5f * look * dt, dt, side, ahead, dyaw, dpitch, &v) || (down & KEY_START);
+
+		if (v.show) {
+			float cp = cosf(v.pitch), fw[3] = {-sinf(v.yaw) * cp, sinf(v.pitch), -cosf(v.yaw) * cp}, rt[3] = {cosf(v.yaw), 0, -sinf(v.yaw)};
+			float up[3] = {rt[1] * fw[2] - rt[2] * fw[1], rt[2] * fw[0] - rt[0] * fw[2], rt[0] * fw[1] - rt[1] * fw[0]};
+			C3D_Mtx proj, view, mvp;
+			Mtx_PerspStereoTilt(&proj, fovy, C3D_AspectRatioTop, NEAR, 150, 0, FOCUS, false);
+			view.r[0] = FVec4_New(rt[0], rt[1], rt[2], -(rt[0] * v.eye[0] + rt[1] * v.eye[1] + rt[2] * v.eye[2]));
+			view.r[1] = FVec4_New(up[0], up[1], up[2], -(up[0] * v.eye[0] + up[1] * v.eye[1] + up[2] * v.eye[2]));
+			view.r[2] = FVec4_New(-fw[0], -fw[1], -fw[2], fw[0] * v.eye[0] + fw[1] * v.eye[1] + fw[2] * v.eye[2]);
+			view.r[3] = FVec4_New(0, 0, 0, 1);
+			Mtx_Multiply(&mvp, &proj, &view);
+			C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+			C3D_RenderTargetClear(unseen, C3D_CLEAR_ALL, 0x000000FF, 0);
+			C3D_FrameDrawOn(unseen);
+			C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, &mvp);
+			C3D_CullFace(GPU_CULL_BACK_CCW);
+			C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
+			for (u32 n = 0; n < level.n; n++) draw_chunk(&level.chunks[n]);
+			C3D_CullFace(GPU_CULL_NONE);
+			if (v.door) draw_chunk(&extra[0]);
+			if (v.back) draw_chunk(&extra[1]);
+			if (v.light) draw_chunk(&extra[2]);
+			C3D_FrameEnd(0);
+			C3D_SyncDisplayTransfer((u32 *)unseen->frameBuf.colorBuf, GX_BUFFER_DIM(240, 400), (u32 *)pixels, GX_BUFFER_DIM(240, 400), TRANSFER_FLAGS);
+			GSPGPU_InvalidateDataCache(pixels, 400 * 240 * 3);
+			for (int j = 0; j < WALK_ROWS; j++)
+				for (int i = 0; i < WALK_COLS; i++) {
+					const u8 *p = pixels + ((i * 400 / 64 + 3) * 240 + 239 - (j * 10 + 5)) * 3; // blue green red
+					red[j][i] = p[2] > 60 && p[2] * 2 > p[1] * 5;
+					grid[j][i] = red[j][i] ? p[2] : (p[0] + p[1] + p[2]) / 3;
+				}
+		} else memset(grid, 0, sizeof grid), memset(red, 0, sizeof red);
+		walk_draw(grid, red);
+		gfxFlushBuffers();
+		gfxScreenSwapBuffers(GFX_TOP, false);
+		gspWaitForVBlank();
+	}
+
+	walk_forget();
+	linearFree(pixels);
+	if (!aptShouldClose()) C3D_FrameSync();
+	C3D_RenderTargetDelete(unseen);
+	for (int k = 0; k < 3; k++) free_chunk(&extra[k]);
+	loaded = -1;
+	return open;
+}
+
 int main(void) {
 	gfxInitDefault();
 	gfxSetDoubleBuffering(GFX_BOTTOM, false);
@@ -1258,11 +1480,15 @@ int main(void) {
 	enum { AT_MENU, PLAYING, PAUSED, STORY } at = AT_MENU;
 	bool restart = true, quit = false, redraw = true, onward = false, atTerminal = false; // reading a secret
 	float replaying = -1; // seconds into the replay of the run just finished
+	bool aimSwap = false;
+	float good[3], offTime = 0; // the last spot on the level's floor, and how long you have been off it
+	bool haveGood = false;
 	float bye = -1; // seconds into the level's disconnect
 	bool byeDone = false;
 	float age = 0, pendL = 0, pendR = 0, fpsShown = 60;
 	int frame = 0;
 	main_open();
+	music_start("boot"); // piOS coming up
 	u64 last = svcGetSystemTick();
 
 	while (aptMainLoop() && !quit) {
@@ -1288,6 +1514,12 @@ int main(void) {
 			gfxScreenSwapBuffers(GFX_TOP, false);
 			gspWaitForVBlank();
 			if (r == STORY_ON) continue;
+			if (r == STORY_WALK) {
+				if (!run_walk(story_walk(), fovy)) break;
+				story_walked();
+				last = svcGetSystemTick();
+				continue;
+			}
 			if (r == STORY_MENU) { at = AT_MENU; main_open(); continue; }
 			at = PLAYING, restart = !atTerminal, redraw = true, down = 0, atTerminal = trigger = false;
 		}
@@ -1304,7 +1536,9 @@ int main(void) {
 			if (r == DO_CALIBRATE) calibration_screen(), main_open();
 			if (r == DO_START) {
 				at = PLAYING, restart = true, stage = menu_level, loaded = -1, save_progress(stage);
-				if (story_open(stage) || story_tunnel()) { at = STORY; continue; } // what the game says before this level
+				// what the game says before this level, unless you only want to carry on
+				bool skip = set.quick && menu_continue && stage > 0;
+				if (!skip && (story_open(stage) || story_tunnel())) { at = STORY; continue; }
 			}
 			if (r == DO_STRESS) at = PLAYING, memset(stats, 0, sizeof stats), stressT = 0, stage = CAGE_STAGE;
 			gfxFlushBuffers();
@@ -1323,7 +1557,7 @@ int main(void) {
 			if (r == DO_CALIBRATE) calibration_screen();
 			if (r == DO_STRESS) memset(stats, 0, sizeof stats), stressT = 0, stage = CAGE_STAGE, restart = true;
 			if (r == DO_NEXT) onward = true;
-			if (r == DO_MENU) { at = AT_MENU; main_open(); continue; }
+			if (r == DO_MENU) { music_stop(); at = AT_MENU; main_open(); continue; }
 		} else if ((down & KEY_START) && stressT < 0 && bye < 0 && crt <= 0) { // the loading card draws over the menu
 			at = PAUSED;
 			wasPaused = true;
@@ -1340,7 +1574,8 @@ int main(void) {
 			onward = false;
 			int next = stage + 1;
 			stage = next % level_count, save_progress(stage), restart = true;
-			if (story_open(next)) {
+			// after a disconnect you always leave by the tunnel, story or not
+			if (story_open(next) || (byeDone && story_out())) {
 				if (viewMode >= 0) { drop_targets(); gfxSetWide(false); gfxSet3D(false); gspWaitForVBlank(); }
 				at = STORY;
 				continue;
@@ -1350,7 +1585,8 @@ int main(void) {
 		unsigned mods = settings_mods();
 		game_rules(set.waves, mods);
 #ifdef FAITHFUL
-		game_swap_rule(HAS(mods, MOD_HOTSWITCH) ? 1 : 0);
+		// once the story has given you the swap (level 12, TheyAreYourTools) you keep it for the levels after
+		game_swap_rule(HAS(mods, MOD_HOTSWITCH) || (stage >= SWAP_FROM && !set.waves) ? 1 : 0);
 #else
 		game_swap_rule(HAS(mods, MOD_HOTSWITCH) ? 1 : set.swap);
 #endif
@@ -1364,6 +1600,7 @@ int main(void) {
 				C3D_FrameEnd(0);
 				last = svcGetSystemTick();
 			}
+			if (stage == HUM_STAGE) music_start("hum"); else music_stop();
 			// stand on the floor under the level's camera
 			float ground;
 			eye = PLAYER_EYE_DEFAULT;
@@ -1375,6 +1612,7 @@ int main(void) {
 			}
 			drawn = set.corners ? &shaded : &level;
 			memcpy(feet, start, sizeof feet);
+			haveGood = false, offTime = 0;
 			yaw = spawn[3]; pitch = 0; vy = 0; air = -1; trigger = false; timeScale = MIN_TIME; age = 0; pendL = pendR = 0;
 			game_loadout(set.weapon == OWN_WEAPON ? give : set.weapon, set.layout, feet, yaw);
 			game_reset(set.foes);
@@ -1390,6 +1628,7 @@ int main(void) {
 		}
 		float moved[3];
 		if (game_warp(moved, &yaw, &pitch)) { // the last level has put you somewhere
+			haveGood = false, offTime = 0;
 			eye = PLAYER_EYE_DEFAULT; vy = 0;
 			feet[0] = moved[0]; feet[1] = moved[1] - eye; feet[2] = moved[2];
 			float ground;
@@ -1475,7 +1714,7 @@ int main(void) {
 				float speed = WALK_SPEED * (HAS(mods, MOD_FASTMOVE) ? 1.1f : 1);
 				float mx = -sy * fwd + cy * side, mz = -cy * fwd - sy * side;
 				// B jumps only while the gyro does the looking; without it the bottom screen stands in
-				u32 JUMP = set.jump == 0 ? KEY_DUP : set.jump == 1 && set.gyro ? KEY_B : set.jump == 3 ? 0 : KEY_TOUCH;
+				u32 JUMP = set.jump == 4 ? (set.lefty ? KEY_R : KEY_L) : set.jump == 0 ? KEY_DUP : set.jump == 1 && set.gyro ? KEY_B : set.jump == 3 ? 0 : KEY_TOUCH;
 				bool grounded = vy <= 0 && world_grounded(feet);
 				if (grounded) air = -1;
 				bool hop = set.jump == 3 && len > 0.5f && world_hoppable(feet, mx / hypotf(mx, mz), mz / hypotf(mx, mz));
@@ -1485,6 +1724,11 @@ int main(void) {
 				float mdt = slomo ? dt * SLOMO_SCALE : dt;
 				world_move(feet, mx * speed * mdt, mz * speed * mdt);
 				world_fall(feet, &vy, mdt);
+				// climbed out of the level (there is no dying out there): back to the last spot on its floor
+				if (world_grounded(feet)) {
+					if (nav_near(feet)) memcpy(good, feet, sizeof good), haveGood = true, offTime = 0;
+					else if (haveGood && (offTime += dt) > 1.5f) memcpy(feet, good, sizeof feet), vy = 0, offTime = 0;
+				}
 				walked = mdt > 0 ? hypotf(feet[0] - ox, feet[2] - oz) / mdt : 0; // pushing on a wall does not count
 			}
 
@@ -1497,6 +1741,7 @@ int main(void) {
 			float head[3] = {feet[0], feet[1] + eye, feet[2]}, aim[3] = {-sinf(yaw), 0, -cosf(yaw)};
 			if (game_taken() > 2) { // on to the next, by way of the run played back
 				save_cleared(stage);
+				if (!settings_mods()) save_time(stage, game_time()); // cheats and challenges do not set records
 				if (!set.no_replay && stressT < 0 && game_replay_start()) replaying = 0, crt = 0, hud_said("A: skip replay");
 				else onward = true;
 			}
@@ -1504,7 +1749,8 @@ int main(void) {
 
 			// what the shoulder buttons ask for
 			bool use = false, take = false, toss = false;
-			u32 TAKE = set.lefty ? KEY_L : KEY_R, TOSS = set.lefty ? KEY_R : KEY_L;
+			u32 TAKE = set.lefty ? KEY_L : KEY_R, SIDE = set.lefty ? KEY_R : KEY_L;
+			u32 TOSS = set.jump == 4 ? KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT : SIDE;
 			if (game_player_hit()) {
 				if (down & (KEY_R | KEY_L)) {
 					if (HAS(mods, MOD_NORESTART)) { at = AT_MENU; main_open(); } // norestarts: back to piOS
@@ -1514,11 +1760,19 @@ int main(void) {
 				bool can_swap = game_swap_ready();
 				bool r = down & TAKE;
 				// only when a swap is possible does either button wait a moment for the other
-				if (down & TOSS) pendL = can_swap ? 0.07f : 0.001f;
-				if (r && can_swap) pendR = 0.07f, r = false;
+				if (set.jump != 4) {
+					if (down & TOSS) pendL = can_swap ? 0.16f : 0.001f;
+				} else { // the other shoulder button jumps, so a swap is that one with take, and a throw is at once
+					toss = down & TOSS;
+					if (can_swap && (((down & SIDE) && (r || pendR > 0 || (held & TAKE))) || (r && (held & SIDE)))) {
+						pendR = 0; r = false;
+						if (game_swap(feet, head, fw, &yaw)) vy = 0, haveGood = false, offTime = 0;
+					}
+				}
+				if (r && can_swap) pendR = 0.16f, r = false;
 				if (pendL > 0 && (pendR > 0 || (down & TAKE))) {
 					pendL = pendR = 0; r = false;
-					if (game_swap(feet, head, fw, &yaw)) vy = 0;
+					if (game_swap(feet, head, fw, &yaw)) vy = 0, haveGood = false, offTime = 0;
 				}
 				if (pendL > 0 && (pendL -= dt) <= 0) toss = true;
 				if (pendR > 0 && (pendR -= dt) <= 0) r = true;
@@ -1590,6 +1844,7 @@ int main(void) {
 		float fwd[3] = {cf[0], cf[1], cf[2]};
 		game_target(cam, fwd);
 		float unit = 2 * FOCUS * ty / 240;
+		C3D_FrameRate(set.cap30 ? 30 : 60);
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 		ndyn = game_vertices(dyn, cam, &nclear);
 		if (set.shadows) { // shadows first, so that light and bullets lie over them
@@ -1604,6 +1859,7 @@ int main(void) {
 		ndyn += flashes; nclear += flashes;
 		float spot[3], body[3];
 		int swap = at == PLAYING && replaying < 0 && crt <= 0 ? game_swap_aim(cam, fwd, spot, body) : 0;
+		aimSwap = swap != 0;
 		if (swap) { // it lights up, and sparks where you look
 			int lit = glow_vertices(dyn + ndyn, cam, (const float (*)[3])body, 1);
 			lit += sparks(dyn + ndyn + lit, spot, (unsigned)(age * 20));
@@ -1648,7 +1904,7 @@ int main(void) {
 			if (frame % 20 == 1) cpuShown = C3D_GetProcessingTime(), gpuShown = C3D_GetDrawingTime();
 			Hud hud = {me->held, me->ammo, me->target, game_enemies_left(), game_ending(), me->aimed, game_player_hit(),
 			           set.foes != FOES_OFF && game_phase() == -2 && !game_enemies_left() && game_taken() < 0, sound, game_swap_ready(), set.waves ? game_kills() : -1, fpsShown, cpuShown, gpuShown, age, tris, level_name[loaded],
-			           !HAS(mods, MOD_TIMERS) ? -1 : HAS(mods, MOD_REALTIMERS) ? age : game_time()};
+			           !HAS(mods, MOD_TIMERS) ? -1 : HAS(mods, MOD_REALTIMERS) ? age : game_time(), aimSwap};
 			hud_draw(&hud, redraw);
 			redraw = false;
 		}

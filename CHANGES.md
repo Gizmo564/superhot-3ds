@@ -1,3 +1,52 @@
+# 1.0.0
+
+New
+- The two walks through cyberspace (23CBRSPA and 33CBRSPA), with the shaping, the SUPER / HOT drill and the
+  chat between them.
+- The error screen before the credits.
+- Fans and turntables turn. GFX: "Spinning objects" (off draws them still).
+- credits.exe shows the version.
+- The artwork is in branding/.
+
+Changed
+- "(personal port)" is gone from the app's name and description.
+
+# 0.21.0
+
+- PLAY: "Quick continue" (off by default): superhot.exe goes straight into the level.
+- GFX: "Battery saver" (off by default): 30 frames a second at most.
+- LEVELS shows each level's fastest time in game time, per save slot. Runs with modifiers or cheats do not count.
+- The DEV page is hidden until the Team Rocket code has been entered once.
+- Saves and settings are written beside the old file and swapped in, with the last good copy kept as .bak.
+  A new endless best is saved at once.
+- Hall of Fame has its hum during the fight.
+
+# 0.20.0
+
+Fixes
+- After the scene that follows 22HACKER the game no longer drops you at the menu, where Continue looped back into
+  the same scene. A save stuck there carries straight on.
+- 20BALLRO: three enemy-shaped stand-ins baked into the balcony trapped the real enemies, who could not be hit.
+- Glass in the 06JUMP kitchen doors moves with the doors.
+- 16DONUT: a way to end up outside the map now puts you back.
+- The swap sees through bars and grates, forgives a sloppier L + R, says how to do it, and stays with you in
+  later levels (the original gives it only where the story does).
+
+New
+- Enemies react to punches and thrown things with the game's stun animations.
+- The piOS boot sound. "Reuse last calibration" on the calibration screen.
+- After a disconnect you fly out through the tunnel instead of fading to black.
+- Jump setting "L (D-pad throws)".
+- The dog's two repeat visits, told on screen between the levels (the slideshow pictures are not included).
+
+# 0.19.1
+
+- The subway train now runs down you and enemies while it is moving (the game has no such rule), and going down into
+  the track pit kills you (the game does have that).
+- Settings: a first tap only selects a row, and the Circle Pad no longer changes values.
+- The take prompt shows L when L takes.
+- Grabbing a weapon from an enemy's hands reaches further (2.4 m, past melee range) and shows the take prompt.
+
 # 0.19.0
 
 - An animated splash plays at startup; A, B or START skips it. Make it with tools/intro.py (from your own layer

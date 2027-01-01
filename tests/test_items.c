@@ -242,9 +242,9 @@ int main(int argc, char **argv) {
 		if (world_ray(chest, d, 3, 0) < 3) continue;
 		float me[3] = {e[0] + x * 2.5f, e[1] + eye, e[2] + z * 2.5f}, dir[3] = {-x, -0.12f, -z};
 		game_throw(me, dir);
-		float lean = 0;
-		for (int i = 0; i < 40; i++) { game_update(dt, dt, away, eye, dir); lean = fmaxf(lean, game_lean(0)); }
-		CHECK(lean > 0.01f, "thrown gun staggers him (lean %.2f)", lean);
+		float back = 0, was[3] = {e[0], e[1], e[2]}, now[3], face;
+		for (int i = 0; i < 40; i++) { game_update(dt, dt, away, eye, dir); if (game_enemy(0, &po, now, &face, &ap)) back = fmaxf(back, hypotf(now[0] - was[0], now[2] - was[2])); }
+		CHECK(back > 0.05f, "thrown gun knocks him back (%.2f m)", back);
 		CHECK(game_enemies_left() == 8 && game_item_count(IT_PISTOL) == 2, "he lives; two pistols are now loose (%d)", game_item_count(IT_PISTOL));
 		break;
 	}

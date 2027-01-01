@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ui.h"
+#include "walk.h"
 
 #define TICK 0.035f  // the game's time for one letter
 #define BURST 3      // letters for one press when you are the one typing
@@ -140,6 +141,18 @@ static void next(void) {
 				at = e + 1;
 			}
 		}
+		if (letter == 'm') { // there at once
+			Said *m = say('M', arg);
+			m->line.shown = m->line.n;
+			continue;
+		}
+		if (letter == 'o') { // only the last thing said stays up
+			if (nsaid) said[0] = said[nsaid - 1], nsaid = 1;
+			continue;
+		}
+		if (letter == 'b') walk_sound("cy_boot", 0, 1, 1);
+		if (letter == 'y') say('y', arg); // a new message, in a window of its own
+		if (letter == 'z') walk_sound(arg, 1, 1, 1);
 		if (letter == 'D') music_start("credits");
 		else if (letter == 'H') music_start(!strcmp(arg, "out") ? "tunnelout" : !strcmp(arg, "short") ? "tunnelshort" : "tunnelin");
 		else music_stop();
@@ -153,6 +166,9 @@ static void next(void) {
 		return;
 	}
 }
+
+int story_walk(void) { return atoi(arg); }
+void story_walked(void) { next(); }
 
 static bool play_script(void) {
 	if (!script) return false;
@@ -174,6 +190,12 @@ static bool play(const char *path) {
 bool story_tunnel(void) {
 	free(script);
 	script = strdup("H short\n");
+	return play_script();
+}
+
+bool story_out(void) {
+	free(script);
+	script = strdup("H out\n");
 	return play_script();
 }
 
@@ -334,6 +356,32 @@ int story_step(u32 down, float dt) {
 		if (pictureFile) picture(pictureFile, 0, t / 3 * n < n ? (int)(t / 3 * n) : n);
 		on = t > 5 || !pictureFile;
 		if (on) free(pictureFile), pictureFile = NULL;
+	} else if (cmd == 'b') { // piOS coming up broken (APPbootscreen)
+		static const char *const rows[] = {"Initializing piOS v2.1.01p", "", "Disk check:        failed.", "Memory check:      failed.",
+		                                   "VR gear check:     okay.", "Network check:     okay."};
+		for (int i = 0; i < 6 && t > i * 0.6f; i++) ui_text(2, 1 + i, i == 2 || i == 3 ? UI_RED : UI_WHITE, "%s", rows[i]);
+		if (t > 4) {
+			if (t - dt <= 4) walk_sound("cy_logo", 0, 1, 1);
+			unsigned seed = 11 + (int)(t * 8);
+			for (int y = 0; y < 60 && t > 4 + y * 0.02f; y++) // the logo will not come through
+				for (int x = 0; x < 30; x++) {
+					seed = seed * 1103515245 + 12345;
+					if ((seed >> 20) % 5 < 3) ui_small(110 + x * 6, 120 + (y % 10) * 9, 33 + (seed >> 16) % 94, UI_WHITE);
+				}
+		}
+		on = t > 7;
+		small = "";
+	} else if (cmd == 'y') {
+		static u8 row[MAX_TEXT], col[MAX_TEXT];
+		int widest, h = wrap(&s->line, 35, row, col, &widest);
+		run(&s->line, dt);
+		int x = 25 - widest / 2, y = 7 - h / 2;
+		box(x - 1, y - 1, widest + 2, h + 2, UI_GREY);
+		words(&s->line, x, y, row, col, UI_WHITE, false);
+		ui_fill(x * 8 - 4, (y - 1) * 16, 96, 16, UI_BLACK);
+		ui_text(x, y - 1, UI_WHITE, "NEW MESSAGE");
+		on = done(&s->line) && (down & keys);
+		small = done(&s->line) ? "any button" : "";
 	} else if (chat) draw_chat();
 	else draw_lab();
 
@@ -421,7 +469,17 @@ int story_step(u32 down, float dt) {
 		small = "A to finish";
 		break;
 	}
+	case 'Y': // the error screen, blinking between its two frames
+		ui_picture((int)(t * 2) & 1 ? "romfs:/story/guru1.bin" : "romfs:/story/guru0.bin");
+		on = t > 4;
+		break;
+	case 'J': ui_end(); return STORY_WALK;
 	case 'E': music_stop(); ui_end(); return STORY_MENU;
+	case 'z': // a red punch
+		on = t > 0.12f;
+		if (!on) ui_fill(0, 0, 400, 240, 0x501010), draw_chat();
+		break;
+	case 'b': case 'y': break;
 	case 0: music_stop(); ui_end(); return STORY_LEVEL;
 	case 'B': case 'D': case 'H': break; // drawn above, which also says when they are over
 	default: on = true;

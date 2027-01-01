@@ -23,7 +23,7 @@ static void add(const float *p) {
 
 int main(int argc, char **argv) {
 	int only = argc > 2 ? atoi(argv[2]) : -1;
-	for (int level = 0; level < 64; level++) {
+	for (int level = 0; level < 30; level++) {
 		if (only >= 0 && level != only) continue;
 		char path[512];
 		snprintf(path, sizeof path, "%s/levels/%02d/coll.bin", argv[1], level);

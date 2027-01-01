@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")"
 T=cia/dl
 NAME="Superhot 3DS" ICON=icon.png ELF=faithful.elf OUT="superhot3ds-$1.cia" CODE=CTR-H-SH3D ID=0xFF3D5
-$T/bannertool/mac-x86_64/bannertool makesmdh -s "$NAME" -l "$NAME (personal port)" -p gizmo564 -i "$ICON" -o cia/icon.smdh
+$T/bannertool/mac-x86_64/bannertool makesmdh -s "$NAME" -l "$NAME" -p gizmo564 -i "$ICON" -o cia/icon.smdh
 $T/bannertool/mac-x86_64/bannertool makebanner -ci cia/banner.cgfx -a cia/banner.wav -o cia/banner-animated.bnr
 IFS=. read -r A B C <<V
 $1

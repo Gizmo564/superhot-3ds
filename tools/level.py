@@ -228,20 +228,30 @@ def drive(sc, assets):
     return go, float(span), keys
 
 
-def crash_box(sc, go):
-    """What kills you on a driving vehicle: the box collider on its rigidbody (crashOnCollision, CrashPlayer),
-    as (hinge x, z, then lows and highs) where the vehicle stops. Call after drive()."""
+def crash_box(sc, go, square=False):
+    """What kills you on a driving vehicle: the box colliders on its rigidbody (crashOnCollision, CrashPlayer),
+    as (hinge x, z, then lows and highs) around them all, where the vehicle stops. Call after drive().
+    square: for a vehicle that stops at an angle, turn the box to fit it and add that angle at the end."""
+    points = []
     for _, script, g, b in sc.scripts():
         if script == 'crashOnCollision' and go in sc.chain(g) and 'CrashPlayer: 1' in b:
             for d in sc.docs.values():
                 if d[0] == 65 and 'm_GameObject: {fileID: %s}' % g in d[1] and 'm_Enabled: 1' in d[1]:
                     c, size = vec(d[1], 'm_Center'), np.array(vec(d[1], 'm_Size'))
                     M = sc.world(sc.transform(g))
-                    p = np.array([(M @ np.append(np.array(c) + size / 2 * np.array([i, j, k]), 1))[:3] * MIRROR
-                                  for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)])
-                    hinge = sc.place(go)[0]
-                    return [hinge[0], hinge[2], *p.min(0), *p.max(0)]
-    return None
+                    points += [(M @ np.append(np.array(c) + size / 2 * np.array([i, j, k]), 1))[:3] * MIRROR
+                               for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)]
+    if not points:
+        return None
+    p, hinge = np.array(points), sc.place(go)[0]
+
+    def turned(a):
+        q, c, s = p - hinge, np.cos(a), np.sin(a)
+        return hinge + np.stack([c * q[:, 0] - s * q[:, 2], q[:, 1], s * q[:, 0] + c * q[:, 2]], 1)
+
+    yaw = min(np.radians(np.arange(-45, 45, 0.5)), key=lambda a: np.ptp(turned(a)[:, 0]) * np.ptp(turned(a)[:, 2])) if square else 0.0
+    q = turned(yaw)
+    return [hinge[0], hinge[2], *q.min(0), *q.max(0)] + ([yaw] if square else [])
 
 
 def departing(sc):
@@ -348,6 +358,31 @@ def careful(name, P, F):
             Q, G = fast_simplification.simplify(Q.astype(np.float32), G.astype(np.int32), target_count=450, agg=3)
         return Q.astype(np.float64), G.astype(np.int64)
     return None
+
+
+def see_through(sc):
+    """Boxes round what is drawn on the Obstruction layer: the swap's ray does not stop there (TeleportPower.cs)."""
+    out = []
+    for go, c in sc.parts.items():
+        if 23 in c and 33 in c and sc.active(go) and re.search(r'm_Layer: 21\b', sc.text(go)):
+            for p in geometry(sc, [], only=go)[0]:
+                q = p[0] * MIRROR
+                out.append('see ' + ' '.join('%.3f' % v for v in [*(q.min(0) - 0.1), *(q.max(0) + 0.1)]))
+    return out
+
+
+def carried(sc, panes, moving):
+    """Glass that is part of a moving door: (pane as the game numbers it, which door), to travel with it."""
+    mover_of = {go: k for k, (go, _) in enumerate(moving)}
+    out, n = [], 0
+    for go in panes:
+        if not geometry(sc, [], (go,), only=go)[0]:
+            continue                                   # no shape: it got no number
+        door = next((mover_of[g] for g in sc.chain(go) if g in mover_of), -1)
+        if door >= 0:
+            out.append((n, door))
+        n += 1
+    return out, n
 
 
 def geometry(sc, moving, panes=(), gone=(), only=None):
@@ -810,9 +845,14 @@ def convert(name, out, bake=True):
         for k in driving:
             o.write('drive %d %.3f %s\n' % (sum((D == j).any() for j in range(k)), run[1],
                                             ' '.join('%.2f %.2f %.3f' % key for key in run[2])))
-        box = crash_box(sc, run[0]) if driving and sc.scene_name == 'bunnyJump' else None  # TirAlley's truck: not checked yet
+        box = crash_box(sc, run[0], sc.scene_name == 'TirAlley') if driving else None
         if box:
             o.write('crash %s\n' % ' '.join('%.3f' % v for v in box))
+        for line in see_through(sc):
+            o.write(line + '\n')
+        for pane, k in carried(sc, panes, moving)[0]:      # glass that goes with its door
+            if (D == k).any():
+                o.write('carry %d %d\n' % (pane, sum((D == j).any() for j in range(k))))
         for go, move in moving:
             o.write('mover %s %g\n' % (sc.name(go), move['rotateY']))
         if any(move.get('world') for _, move in moving):

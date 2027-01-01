@@ -16,6 +16,13 @@ void ui_begin(gfxScreen_t screen) {
 	width = screen == GFX_TOP ? 400 : 320;
 	memset(fb, 0, width * 240 * 3);
 }
+bool ui_picture(const char *path) {
+	FILE *f = fopen(path, "rb");
+	if (!f) return false;
+	bool ok = fread(fb, 1, 400 * 240 * 3, f) == 400 * 240 * 3;
+	fclose(f);
+	return ok;
+}
 void ui_end(void) {
 	memcpy(screenBuffer, fb, width * 240 * 3);
 	GSPGPU_FlushDataCache(screenBuffer, width * 240 * 3);
@@ -39,6 +46,27 @@ void ui_small(int x, int y, char c, u32 color) {
 			static const int from[5] = {0, 1, 3, 5, 6};
 			if ((FONT[c - 32][j * 2] | FONT[c - 32][j * 2 + 1]) & (128 >> from[i])) ui_fill(x + i, y + j, 1, 1, color);
 		}
+}
+
+void ui_cells(const u8 *grid, const u8 *red) {
+	for (int x = 0; x < 400; x++) {
+		int i = x * 64 / 400;
+		u8 *p = fb + x * 240 * 3; // a column, bottom pixel first
+		for (int j = 239; j >= 0; j--, p += 3) {
+			int y = 239 - j, cell = y / 10 * 64 + i;
+			int v = grid[cell];
+			if ((x & 1) && (y & 1)) v = v * 5 / 8; // the game draws them with its shaded block letter
+			p[0] = p[1] = red[cell] ? v / 4 : v;
+			p[2] = v;
+		}
+	}
+}
+
+void ui_big(int x, int y, char c, int scale, u32 color) {
+	if (c < 33 || c > 126) return;
+	for (int j = 0; j < 16; j++)
+		for (int i = 0; i < 8; i++)
+			if (FONT[c - 32][j] & (128 >> i)) ui_fill(x + i * scale, y + j * scale, scale, scale, color);
 }
 
 static void glyph(int col, int row, char c, u32 color) {

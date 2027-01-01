@@ -1,5 +1,6 @@
 // The piOS screens: main menu, settings pages and what the lower screen shows while you play
 #pragma once
+#define VERSION "1.0.0"
 #include "world.h"
 #define OWN_WEAPON (IT_VASE + 1) // "Start holding": what the level gives you
 #include <3ds.h>
@@ -24,7 +25,8 @@ typedef struct {
 	int mute_words;                     // no sound with the words
 	int no_replay;                      // added in 0.13.0
 	int chal, mod[MOD_COUNT];           // added in 0.16.0: challenge, and modifiers switched on by hand
-	int jump;   // added in 0.17.0: 0 D-pad up, 1 B, 2 bottom screen, 3 auto-hop
+	int jump;   // added in 0.17.0: 0 D-pad up, 1 B, 2 bottom screen, 3 auto-hop, 4 L
+	int quick, cap30, devkit, nospin; // added in 1.0.0: quick continue, 30 fps cap, DEV page unlocked
 } Settings;
 extern Settings set;
 
@@ -33,6 +35,7 @@ enum { DO_NOTHING, DO_RESUME, DO_START, DO_RESTART, DO_CALIBRATE, DO_STRESS, DO_
 extern char level_name[64][24];
 #include "save.h"
 extern int level_count, menu_level, saved_level; // menu_level: which to start on DO_START
+extern bool menu_continue; // DO_START came from superhot.exe, not the level list
 
 typedef struct {
 	int held, ammo, target, enemies, ending;
@@ -42,6 +45,7 @@ typedef struct {
 	unsigned tris;
 	const char *level;
 	float timer; // seconds shown when showtimers.mod is on, otherwise below 0
+	bool aim_swap; // someone the swap would take is under the crosshair
 } Hud;
 
 unsigned settings_mods(void); // the challenge's modifiers and your own

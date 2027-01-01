@@ -17,6 +17,7 @@ source/words.h
 *.log
 *.mp4
 *.png
+!branding/**/*.png
 *.zip
 __pycache__/
 .DS_Store

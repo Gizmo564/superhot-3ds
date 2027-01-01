@@ -253,7 +253,7 @@ typedef struct { bool alive, present, struck; float p[3], yaw, t, cool, vy, side
 #define CLINKS 3 // pieces of each broken enemy that are heard landing
 typedef struct { bool live, mine, heard; float p[3], v[3], from[3], life, fade; } Bullet; // fade: trail time left after it stops
 typedef struct { float c[3], v[3], axis[3], spin, delay, life; } Piece;
-typedef struct { float life, t, pos[3], yaw, at[3], dir[3]; Pose pose; Piece piece[MAX_SHARDS]; float clink[CLINKS], land[CLINKS][3]; } Burst;
+typedef struct { float life, t, pos[3], yaw, at[3], dir[3]; Pose pose; Piece piece[MAX_SHARDS]; float clink[CLINKS], land[CLINKS][3]; int serial; } Burst;
 
 static const Model *M;
 static const Spawn *S;
@@ -262,6 +262,7 @@ static int nspawn, mode, next_burst;
 static Enemy enemy[MAX_SPAWNS];
 static int turn_of[MAX_SPAWNS], turns, turn_now; // who comes in which turn
 static int level_weapon[MAX_SPAWNS], level_nitems;
+static float level_pace[MAX_SPAWNS]; // how fast each handles his weapon (the Faithful build uses it)
 static struct { int kind; float p[3]; } level_item[MAX_ITEMS];
 static bool gated = true;
 static bool swap_story;        // this level's script gives you the body swap
@@ -286,8 +287,10 @@ static float unit01(float x) { return fminf(1, fmaxf(0, x)); }
 static void emit(int kind, const float *p) {
 	if (nsounds < MAX_SOUNDS) sounds[nsounds++] = (SoundEvent){kind, {p[0], p[1], p[2]}};
 }
+static void keep_sounds(const SoundEvent *s, int n);
 int game_sounds(SoundEvent *out) {
 	int n = nsounds;
+	keep_sounds(sounds, n);
 	memcpy(out, sounds, n * sizeof *out);
 	nsounds = 0;
 	return n;
@@ -295,6 +298,7 @@ int game_sounds(SoundEvent *out) {
 
 static float rnd(void) { return rand() / (float)RAND_MAX * 2 - 1; }
 static void shatter(Enemy *e, const float *bv, const float *at);
+static void keep_burst(Burst *b);
 static bool clear_line(const float *a, const float *b);
 #define ENDING_WAIT 0.4f // after the last one, let him break first; then the pyramid is there
 
@@ -756,6 +760,9 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 			else if (sscanf(line, "give %31s", word) == 1 && (k = weapon_named(word)) >= 0) *give = k;
 			else if (sscanf(line, "enemy %d %31s", &wave, word) == 2 && nfoes < MAX_SPAWNS) {
 				k = weapon_named(word);
+				float pace = 1;
+				sscanf(line, "enemy %*d %*s %*f %*f %*f %*f %f", &pace);
+				level_pace[nfoes] = pace;
 				level_weapon[nfoes++] = k < 0 ? IT_FIST : k;
 			}
 		}
@@ -797,8 +804,10 @@ static void spawn_enemy(int i) {
 	else e->floating = true; // nothing under him in this cut-down level: he stays where he was put
 }
 
+static void recording_reset(void);
 void game_reset(int foes) {
 	swap_wait = 0; kills = 0;
+	recording_reset();
 	mode = foes;
 	memset(enemy, 0, sizeof enemy);
 	memset(bullet, 0, sizeof bullet);
@@ -1073,6 +1082,7 @@ static void shatter(Enemy *e, const float *bv, const float *at) {
 		b->clink[k] = p->delay + t;
 		to_world(b->pos, b->yaw, l, b->land[k]);
 	}
+	keep_burst(b);
 }
 
 bool game_burst(int n, BurstInfo *info) {
@@ -1194,7 +1204,12 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		return;
 	}
 	float dx = feet[0] - e->p[0], dz = feet[2] - e->p[2], dist = hypotf(dx, dz) + 1e-6f;
-	e->cool -= dt;
+#ifdef FAITHFUL // PejAiWeapon: WeaponSpeedMultiplier scales both the attack delay and how fast he notices you
+	float pace = mode == FOES_LEVEL && level_pace[i] > 0 ? level_pace[i] : 1;
+#else
+	const float pace = 1;
+#endif
+	e->cool -= dt * pace;
 
 	float chest[3] = {e->p[0], e->p[1] + 1.35f, e->p[2]}, you[3] = {feet[0], feet[1] + eye - 0.35f, feet[2]};
 	bool attacking = (e->clip == CLIP_SHOOT || e->clip == CLIP_PUNCH) && e->t < M->clip[e->clip].length;
@@ -1235,7 +1250,7 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		else {
 			bool facing_you = fabsf(wrap_angle(atan2f(-dx, -dz) - e->yaw)) < 0.25f;
 			e->yaw = atan2f(-dx, -dz);
-			e->warn = fminf(FOE_ALERT, e->warn + dt);
+			e->warn = fminf(FOE_ALERT, e->warn + dt * pace);
 			if (e->cool <= 0 && facing_you && e->warn >= FOE_ALERT) {
 				enemy_fire(e, you);
 				e->cool = e->weapon == IT_SHOTGUN ? FOE_SHOTGUN_WAIT : FOE_PISTOL_WAIT;
@@ -1256,7 +1271,7 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		// someone behind you takes a moment before they fire
 		float seen = -(dx * look[0] + dz * look[2]) / (dist * (hypotf(look[0], look[2]) + 1e-6f));
 		if (seen > SEE_COS) e->warn = FOE_ALERT;
-		else if (e->cool <= 0) e->warn = fminf(FOE_ALERT, e->warn + dt); // on top of the usual pause
+		else if (e->cool <= 0) e->warn = fminf(FOE_ALERT, e->warn + dt * pace); // on top of the usual pause
 		if (e->cool <= 0 && facing_you && (!ranged || e->warn >= FOE_ALERT)) {
 			set_clip(e, ranged ? CLIP_SHOOT : CLIP_PUNCH);
 			e->t = 0; e->struck = false;
@@ -1368,6 +1383,22 @@ bool game_break(int i, const float from[3]) {
 	return true;
 }
 
+// is an enemy's bullet here, or about to be within this frame? if so it is gone
+static bool meet_bullet(const float *p, float dt) {
+	for (int i = 0; i < MAX_BULLETS; i++) {
+		Bullet *o = &bullet[i];
+		if (!o->live || o->mine) continue;
+		float to[3] = {p[0] - o->p[0], p[1] - o->p[1], p[2] - o->p[2]};
+		float t = fminf(1, fmaxf(0, dot(to, o->v) / (dot(o->v, o->v) * dt + 1e-9f))); // along its path this frame
+		for (int k = 0; k < 3; k++) to[k] -= o->v[k] * dt * t;
+		if (dot(to, to) > 0.12f * 0.12f) continue;
+		o->live = false; o->fade = TRAIL_FADE;
+		emit(SND_CUT, o->p);
+		return true;
+	}
+	return false;
+}
+
 void game_update(float dt, float rdt, const float feet[3], float eye, const float look[3]) {
 	if (taken >= 0) taken += rdt;
 	else if (ending >= 0) { // in real time, however slowly the world is going
@@ -1421,6 +1452,11 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 			float p[3];
 			for (int k = 0; k < 3; k++) p[k] = b->p[k] + d[k] * reach * s / steps;
 			if (b->mine) {
+				if (meet_bullet(p, dt)) { // Bullet.HandleCollision: two bullets that meet destroy each other
+					b->live = false;
+					memcpy(stop, p, 12);
+					break;
+				}
 				for (int j = 0; j < nspawn; j++) {
 					Enemy *e = &enemy[j];
 					if (e->alive && e->present && p[1] > e->p[1] && p[1] < e->p[1] + 1.9f && hypotf(p[0] - e->p[0], p[2] - e->p[2]) < 0.35f) {
@@ -1663,3 +1699,126 @@ int game_standing(void) {
 	return n;
 }
 bool game_player_hit(void) { return hit; }
+
+// ---------------- replay ----------------
+// Your run is kept as pictures of the moving things, taken every so much GAME time, and shown again at a
+// steady rate: however long you stood thinking, it plays back at full speed.
+#define REPLAY_BYTES (4u << 20)
+#define KEPT_BURSTS 24
+static uint8_t *tape;
+static size_t tape_used, play_at;
+static int frames, shown;
+static float every = 1.0f / 30, waited, after, play_wait;
+static Burst *kept;
+static int serial;
+static SoundEvent heard[MAX_SOUNDS];
+static int nheard;
+
+static void recording_reset(void) {
+	if (!tape) tape = malloc(REPLAY_BYTES), kept = malloc(KEPT_BURSTS * sizeof *kept);
+	tape_used = 0; frames = 0; every = 1.0f / 30; waited = 1; after = 0; serial = 0; nheard = 0;
+}
+static void keep_burst(Burst *b) {
+	b->serial = ++serial;
+	if (kept) kept[b->serial % KEPT_BURSTS] = *b;
+}
+static void keep_sounds(const SoundEvent *s, int n) {
+	for (int i = 0; i < n && nheard < MAX_SOUNDS; i++) heard[nheard++] = s[i];
+}
+
+// a picture: its size, then only what is there
+static uint8_t *put(uint8_t *p, const void *v, size_t n) { memcpy(p, v, n); return p + n; }
+static const uint8_t *get(const uint8_t *p, void *v, size_t n) { memcpy(v, p, n); return p + n; }
+#define LIVE(arr, n, test) do { uint16_t count = 0; uint8_t *head = p; p += 2; \
+	for (int i = 0; i < (n); i++) if (test) { *p++ = i; p = put(p, &(arr)[i], sizeof (arr)[0]); count++; } memcpy(head, &count, 2); } while (0)
+#define BACK(arr, n) do { memset(arr, 0, sizeof arr); uint16_t count; p = get(p, &count, 2); \
+	while (count--) { int i = *p++; p = get(p, &(arr)[i], sizeof (arr)[0]); } } while (0)
+
+// when the tape is full, every other picture goes and they are taken half as often: a run is never cut short
+static void thin(void) {
+	size_t from = 0, to = 0;
+	int n = 0;
+	while (from < tape_used) {
+		uint32_t size;
+		memcpy(&size, tape + from, 4);
+		if (n++ & 1) { memmove(tape + to, tape + from, size); to += size; }
+		from += size;
+	}
+	// (the sounds of the dropped pictures go with them)
+	tape_used = to; frames /= 2; every *= 2;
+}
+
+void game_record(float gdt, float rdt, const float feet[3], float eye, float yaw, float pitch) {
+	if (!tape || !kept || hit) return;
+	if (ending >= 0 && (after += rdt) > 1) return; // a moment after the last one breaks
+	waited += ending >= 0 ? rdt : gdt;
+	if (waited < every) return;
+	waited = fmodf(waited, every);
+	size_t most = 64 + 5 * sizeof(float) * 4 + sizeof enemy + sizeof bullet + sizeof item + sizeof chip + sizeof flash +
+	              sizeof me + sizeof pane_gone + sizeof heard + sizeof prize + 1024;
+	if (tape_used + most > REPLAY_BYTES) thin();
+	uint8_t *base = tape + tape_used, *p = base + 4;
+	float look[6] = {feet[0], feet[1], feet[2], eye, yaw, pitch};
+	p = put(p, look, sizeof look);
+	p = put(p, &door, 4); p = put(p, &ending, 4); p = put(p, prize, sizeof prize); p = put(p, &turn_now, sizeof turn_now);
+	p = put(p, &me, sizeof me); p = put(p, pane_gone, sizeof pane_gone); p = put(p, flash, sizeof flash);
+	LIVE(enemy, MAX_SPAWNS, enemy[i].alive && enemy[i].present);
+	LIVE(bullet, MAX_BULLETS, bullet[i].live || bullet[i].fade > 0);
+	LIVE(item, MAX_ITEMS, item[i].live);
+	LIVE(chip, MAX_CHIPS, chip[i].life > 0);
+	for (int i = 0; i < MAX_BURSTS; i++) {
+		p = put(p, &bursts[i].serial, sizeof serial); p = put(p, &bursts[i].life, 4); p = put(p, &bursts[i].t, 4);
+	}
+	*p++ = nheard;
+	p = put(p, heard, nheard * sizeof *heard);
+	nheard = 0;
+	uint32_t size = p - base;
+	memcpy(base, &size, 4);
+	tape_used += size;
+	frames++;
+}
+
+static void show(const uint8_t *p, float feet[3], float *eye, float *yaw, float *pitch) {
+	float look[6];
+	p += 4;
+	p = get(p, look, sizeof look);
+	memcpy(feet, look, 12); *eye = look[3]; *yaw = look[4]; *pitch = look[5];
+	p = get(p, &door, 4); p = get(p, &ending, 4); p = get(p, prize, sizeof prize); p = get(p, &turn_now, sizeof turn_now);
+	p = get(p, &me, sizeof me); p = get(p, pane_gone, sizeof pane_gone); p = get(p, flash, sizeof flash);
+	world_set_doors(door > 0.3f);
+	BACK(enemy, MAX_SPAWNS);
+	BACK(bullet, MAX_BULLETS);
+	BACK(item, MAX_ITEMS);
+	BACK(chip, MAX_CHIPS);
+	for (int i = 0; i < MAX_BURSTS; i++) {
+		int id; float life, t;
+		p = get(p, &id, sizeof id); p = get(p, &life, 4); p = get(p, &t, 4);
+		if (id && kept[id % KEPT_BURSTS].serial == id) {
+			if (bursts[i].serial != id) bursts[i] = kept[id % KEPT_BURSTS];
+			bursts[i].life = life; bursts[i].t = t;
+		} else bursts[i].life = 0;
+	}
+	int n = *p++;
+	for (int i = 0; i < n && nsounds < MAX_SOUNDS; i++) { p = get(p, &sounds[nsounds], sizeof *sounds); nsounds++; }
+}
+
+bool game_replay_start(void) {
+	if (frames < 15) return false;
+	play_at = 0; shown = 0; play_wait = 1;
+	taken = -1;
+	return true;
+}
+
+// false once it has all been shown
+bool game_replay_step(float rdt, float feet[3], float *eye, float *yaw, float *pitch) {
+	play_wait += rdt;
+	while (play_wait >= 1.0f / 30) {
+		if (play_at >= tape_used) return false;
+		uint32_t size;
+		memcpy(&size, tape + play_at, 4);
+		show(tape + play_at, feet, eye, yaw, pitch);
+		play_at += size; shown++;
+		play_wait = play_wait >= 1 ? 0 : play_wait - 1.0f / 30;
+	}
+	return true;
+}

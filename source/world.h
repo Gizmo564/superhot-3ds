@@ -96,6 +96,10 @@ void game_update(float gdt, float rdt, const float feet[3], float eye, const flo
 int game_sounds(SoundEvent *out); // what has happened since the last call, at most MAX_SOUNDS
 void game_stress(void);     // everyone in at once and the player cannot be hurt
 bool game_break(int i, const float from[3]);
+// replay: record every frame of play; afterwards step through it at full speed
+void game_record(float gdt, float rdt, const float feet[3], float eye, float yaw, float pitch);
+bool game_replay_start(void);
+bool game_replay_step(float rdt, float feet[3], float *eye, float *yaw, float *pitch);
 enum { CH_NONE, CH_KATANA, CH_HANDS, CH_THROW, CH_COUNT }; // challenge rules
 void game_rules(bool endless_waves, int challenge);
 int game_kills(void);

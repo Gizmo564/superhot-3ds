@@ -232,6 +232,26 @@ int main(int argc, char **argv) {
 		game_rules(false, CH_NONE);
 	}
 
+	{ // replay: a run is kept and shown again
+		game_reset(FOES_PISTOLS);
+		float f[3] = {feet[0], feet[1], feet[2]};
+		for (int n = 0; n < 120; n++) { f[0] = feet[0] + n * 0.01f; game_update(1.0f / 60, 1.0f / 60, f, eye, (float[3]){0, 0, -1}); game_record(1.0f / 60, 1.0f / 60, f, eye, n * 0.01f, 0); }
+		int left = game_enemies_left();
+		game_reset(FOES_OFF);
+		game_reset(FOES_PISTOLS);
+		for (int n = 0; n < 120; n++) { f[0] = feet[0] + n * 0.01f; game_record(1.0f / 60, 1.0f / 60, f, eye, n * 0.01f, 0); }
+		CHECK(game_replay_start(), "replay starts");
+		float r[3], e, y, pp; int steps = 0;
+		while (game_replay_step(1.0f / 60, r, &e, &y, &pp) && steps < 1000) steps++;
+		CHECK(steps > 100 && steps < 140 && fabsf(r[0] - f[0]) < 0.05f && fabsf(y - 1.19f) < 0.05f && game_enemies_left() > 0 && left > 0, "replay: %d frames for 120 recorded, ends at %.2f", steps, y);
+		for (int k = 0; k < 40000; k++) game_record(1.0f / 30, 1.0f / 30, f, eye, 0, 0);
+		CHECK(game_replay_start(), "a very long run is thinned, not lost");
+		steps = 0;
+		while (game_replay_step(1.0f / 30, r, &e, &y, &pp) && steps < 100000) steps++;
+		CHECK(steps > 100 && steps < 40000, "long run shows %d pictures", steps);
+		game_reset(FOES_PISTOLS);
+	}
+
 	{ // an enemy behind you waits longer than one you can see
 		float t[2];
 		for (int behind = 0; behind < 2; behind++) {

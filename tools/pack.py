@@ -34,10 +34,10 @@ def people(sc, out):
     _, fields, code = level.flow(sc)
     found = level.enemies(sc, fields, code)
     foes = [f for f in found if floor(f[2]) < 5 and abs(f[2][0]) + abs(f[2][2]) > 0.01]  # exactly at the origin: never placed
-    for k, (wave, weapon, pos, facing) in enumerate(foes):
+    for k, (wave, weapon, pos, facing, pace) in enumerate(foes):
         for (x, z), to in MOVED.get(scene, {}).items():
             if abs(pos[0] - x) + abs(pos[2] - z) < 0.5:
-                foes[k] = (wave, weapon, np.array(to), facing)
+                foes[k] = (wave, weapon, np.array(to), facing, pace)
     if scene in START_AS_ENEMY:
         body = min((f for f in foes if f[0] == 0), key=lambda f: np.linalg.norm(f[2] - start))
         foes.remove(body)
@@ -49,11 +49,11 @@ def people(sc, out):
                 o.write(struct.pack('<4f', *start, yaw))
     with open(out + '/spawns.bin', 'wb') as o:
         o.write(struct.pack('<I', len(foes)))
-        for wave, _, pos, facing in foes:
+        for wave, _, pos, facing, _ in foes:
             o.write(struct.pack('<I4f', wave, *pos, facing))
     lines = [l for l in open(out + '/level.txt') if not l.startswith(('start ', 'enemy '))]
     lines += ['start %.3f %.3f %.3f %.3f\n' % (*start, yaw)]
-    lines += ['enemy %d %s %.3f %.3f %.3f %.3f\n' % (w, weapon, *pos, f) for w, weapon, pos, f in foes]
+    lines += ['enemy %d %s %.3f %.3f %.3f %.3f %.2f\n' % (w, weapon, *pos, f, pace) for w, weapon, pos, f, pace in foes]
     open(out + '/level.txt', 'w').write(''.join(lines))
     print('%s: %d enemies, %d left out (no floor), start %s' % (scene, len(foes), len(found) - len(foes), 'ok' if floor(start - [0, 1.6, 0]) < 2 else 'NO FLOOR'))
 

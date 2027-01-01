@@ -23,7 +23,7 @@
 #include "crt.h"
 #include "ui.h"
 
-#define VERSION "0.12.0"
+#define VERSION "0.13.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -278,15 +278,12 @@ static void load_names(void) {
 		snprintf(level_name[level_count++], sizeof level_name[0], "%.23s", line);
 	}
 	fclose(f);
-	f = fopen(SAVE, "rb");
-	if (f && fread(&saved_level, sizeof saved_level, 1, f) != 1) saved_level = 0;
-	if (f) fclose(f);
-	if (saved_level < 0 || saved_level >= level_count) saved_level = 0;
+	saves_load(SAVE, level_count);
+	saved_level = slots[slot_now].level;
 }
 static void save_progress(int at) {
 	saved_level = at;
-	FILE *f = fopen(SAVE, "wb");
-	if (f) fwrite(&saved_level, sizeof saved_level, 1, f), fclose(f);
+	save_level(at);
 }
 
 static void free_level(Level *l) {
@@ -1108,6 +1105,7 @@ int main(void) {
 	const char *word = NULL; // what the level is saying just now
 	enum { AT_MENU, PLAYING, PAUSED, STORY } at = AT_MENU;
 	bool restart = true, quit = false, redraw = true, onward = false;
+	float replaying = -1; // seconds into the replay of the run just finished
 	float age = 0, pendL = 0, pendR = 0, fpsShown = 60;
 	int frame = 0;
 	main_open();
@@ -1197,7 +1195,9 @@ int main(void) {
 		game_swap_rule(set.swap);
 #endif
 		drawn = set.corners ? &shaded : &level;
+		if (set.waves) save_kills(game_kills());
 		if (restart) {
+			if (set.waves) saves_write();
 			if (stage != loaded) {
 				C3D_FrameBegin(0); // waits for the GPU to finish with the old rooms
 				load_stage(stage);
@@ -1218,6 +1218,7 @@ int main(void) {
 			yaw = spawn[3]; pitch = 0; vy = 0; trigger = false; timeScale = MIN_TIME; age = 0; pendL = pendR = 0;
 			game_loadout(set.weapon == IT_COUNT ? give : set.weapon, set.layout, feet, yaw);
 			game_reset(set.foes);
+			replaying = -1;
 			say_load(set.foes == FOES_LEVEL ? in_stage("say.txt") : "");
 			hud_said(NULL);
 			word = NULL;
@@ -1257,6 +1258,9 @@ int main(void) {
 				float look[3] = {-sinf(yaw), 0, -cosf(yaw)};
 				game_update(dt * 0.4f, dt, feet, eye, look);
 			}
+		} else if (at == PLAYING && replaying >= 0) {
+			replaying += dt;
+			if ((down & (KEY_A | KEY_B | KEY_R)) || !game_replay_step(dt, feet, &eye, &yaw, &pitch)) replaying = -1, onward = true;
 		} else if (at == PLAYING && !wasPaused && !restart && crt <= 0) {
 			float turnRate = 0;
 			static const float speeds[6] = {0.5f, 0.75f, 1, 1.25f, 1.5f, 2};
@@ -1298,7 +1302,11 @@ int main(void) {
 			}
 			float cp = cosf(pitch), fw[3] = {-sinf(yaw) * cp, sinf(pitch), -cosf(yaw) * cp};
 			float head[3] = {feet[0], feet[1] + eye, feet[2]}, aim[3] = {-sinf(yaw), 0, -cosf(yaw)};
-			if (game_taken() > 2) onward = true; // on to the next
+			if (game_taken() > 2) { // on to the next, by way of the run played back
+				save_cleared(stage);
+				if (!set.no_replay && stressT < 0 && game_replay_start()) replaying = 0, crt = 0, hud_said("A: skip replay");
+				else onward = true;
+			}
 			if (feet[1] < start[1] - 15) restart = true; // fell out of the level
 
 			// what the shoulder buttons ask for
@@ -1338,6 +1346,7 @@ int main(void) {
 			game_hands(dt * now, head, fw);
 			float look[3] = {-sinf(yaw), 0, -cosf(yaw)};
 			game_update(dt * now, dt, feet, eye, look);
+			if (stressT < 0) game_record(dt * now, dt, feet, eye, yaw, pitch);
 		}
 
 		float sy = sinf(yaw), cy = cosf(yaw), sp = sinf(pitch), cp = cosf(pitch);
@@ -1346,7 +1355,7 @@ int main(void) {
 		cu[0] = sy * sp; cu[1] = cp; cu[2] = cy * sp;
 		cf[0] = -sy * cp; cf[1] = sp; cf[2] = -cy * cp;
 
-		play_sounds(cam, cr, fmaxf(timeScale, game_shift()), dt);
+		play_sounds(cam, cr, replaying >= 0 ? 1 : fmaxf(timeScale, game_shift()), dt);
 
 		// ease the stereo strength off as you aim at something close, so it does not split in two
 		float hitDist = world_ray(cam, cf, 30, 0);
@@ -1383,7 +1392,9 @@ int main(void) {
 		if (crt > 0 && at == PLAYING) nover = crt_vertices(dyn + ndyn, unit, crt);
 		else {
 			nover = ending_vertices(dyn + ndyn, unit);
-			if (!nover) nover = crosshair(dyn + ndyn);
+			if (replaying >= 0) { // the two words over the run, turn and turn about
+				if (!game_ending()) nover += say_vertices(dyn + ndyn + nover, (int)(replaying / 0.6f) & 1 ? "/HOT" : "\\SUPER", unit);
+			} else if (!nover) nover = crosshair(dyn + ndyn);
 			if (word && !game_ending() && game_taken() < 0) nover += say_vertices(dyn + ndyn + nover, word, unit);
 			if (set.vignette) nover += vignette(dyn + ndyn + nover, unit);
 			nover += screen_effects(dyn + ndyn + nover, unit);
@@ -1419,6 +1430,7 @@ int main(void) {
 	}
 
 	settings_save();
+	saves_write();
 	drop_targets();
 	HIDUSER_DisableGyroscope();
 	if (sound) ndspExit();

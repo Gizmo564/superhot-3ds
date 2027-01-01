@@ -19,7 +19,6 @@
 
 ## Where the Faithful build still differs from the PC game
 
-- The per-enemy weapon speed multipliers set in the level scenes (0.5 to 2) are not read yet.
 - Enemies do not blend walking and aiming: they show the walk while they move and shoot.
 - Levels are simplified to about 30,000 triangles, and enemies use fewer pieces.
 - At most 8 enemies are in a level at once; larger waves take turns.
@@ -33,3 +32,18 @@
 - AUDIO page: word sounds on or off.
 - Faster collision checks: game logic took about 27% less time across all levels when timed on a computer. Not measured on a 3DS.
 - Levels can be replayed from the LEVELS folder, as before.
+
+## 0.13.0
+
+- Replay: after you take the pyramid your run plays back at full speed. A, B or R skips it. It can be switched off (Settings, PLAY).
+- SAVES folder: three save files, each with its own level, finished levels and best endless count. X twice erases one. The single save from older versions becomes slot 1. Settings are shared.
+- LEVELS marks finished levels with *.
+- Your bullets and enemy bullets destroy each other when they meet, as in the game's Bullet script.
+- Faithful build: the enemies whose spawner sets a weapon speed multiplier (0.7 to 1.2) now use it.
+
+- Faithful icon: the red band that covered the title is gone; a small "F" tag marks it instead.
+
+Known issues found in 0.13.0
+
+- The level geometry in this release is the same as 0.12.0. A fresh conversion does not reproduce it for 13TIRALL, 14SERV and 22HACKER: they come out far over the triangle budget. Do not reconvert without checking sizes.
+- The simplifier visibly damages some objects: a step ladder in 26STAIR, cabinets and the train in 28STATION, the long pipes in 32LONGWAY and the console desks in 32CORE.

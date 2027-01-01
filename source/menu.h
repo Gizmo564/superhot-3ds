@@ -20,12 +20,14 @@ typedef struct {
 	int look, pad, lefty;               // look speed, Circle Pad dead zone, L and R exchanged
 	int cross, scan, grain, tint;       // crosshair style; screen effects
 	int mute_words;                     // no sound with the words
+	int no_replay;                      // added in 0.13.0
 } Settings;
 extern Settings set;
 
 enum { DO_NOTHING, DO_RESUME, DO_START, DO_RESTART, DO_CALIBRATE, DO_STRESS, DO_MENU, DO_QUIT, DO_NEXT };
 
 extern char level_name[64][24];
+#include "save.h"
 extern int level_count, menu_level, saved_level; // menu_level: which to start on DO_START
 
 typedef struct {

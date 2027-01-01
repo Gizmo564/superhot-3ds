@@ -9,10 +9,12 @@
 
 #define CFG_VERSION 2
 static const Settings defaults = {CFG_VERSION, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, IT_COUNT, FOES_LEVEL, 0, 0, 0, 0, 0, 0,
-                                  2, 1, 0, 0, 0, 0, 0, 0};
+                                  2, 1, 0, 0, 0, 0, 0, 0, 0};
 Settings set;
 char level_name[64][24];
 int level_count, menu_level, saved_level;
+static int slot_pick;
+static bool erasing;
 
 void settings_load(void) {
 	set = defaults;
@@ -61,7 +63,9 @@ static const Row input_rows[] = {
 	RUN("Restart level", DO_RESTART),
 	RUN("Quit to piOS", DO_MENU),
 };
+static const char *const UNMUTE[] = {"ON", "OFF"};
 static const Row play_rows[] = {
+	{"Replay after a level", &set.no_replay, 2, UNMUTE, 0, "Your run at full speed"},
 	{"Endless enemies", &set.waves, 2, ONOFF, NEEDS_RESTART, "The level's enemies keep coming"},
 	{"Challenge", &set.challenge, CH_COUNT, RULES, NEEDS_RESTART, NULL},
 #ifndef FAITHFUL // the Faithful build keeps the story's rule
@@ -90,7 +94,6 @@ static const Row gfx_rows[] = {
 	ONOFF_ROW("Show frame rate", fps, NULL),
 };
 static const char *const VOL[] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"};
-static const char *const UNMUTE[] = {"ON", "OFF"};
 static const Row audio_rows[] = {
 	{"Volume", &set.volume, 11, VOL, 0, NULL},
 	ONOFF_ROW("Slow with time", slow, NULL),
@@ -215,9 +218,9 @@ int pause_step(u32 down, const touchPosition *touch) {
 
 // ---- the main menu ----
 static const struct { const char *name, *type; } files[] = {
-	{"superhot.exe", "--FILE->"}, {"LEVELS", ">FOLDER<"}, {"SETTINGS", ">FOLDER<"}, {"readme.txt", "--FILE->"},
+	{"superhot.exe", "--FILE->"}, {"LEVELS", ">FOLDER<"}, {"SAVES", ">FOLDER<"}, {"SETTINGS", ">FOLDER<"}, {"readme.txt", "--FILE->"},
 	{"credits.exe", "--FILE->"}, {"quit.exe", "--FILE->"}, {"rocket.exe", "--FILE->"}};
-enum { F_PLAY, F_LEVELS, F_SETTINGS, F_README, F_CREDITS, F_QUIT, F_ROCKET };
+enum { F_PLAY, F_LEVELS, F_SAVES, F_SETTINGS, F_README, F_CREDITS, F_QUIT, F_ROCKET };
 static int pick, open_file, code, frame, level_pick;
 static bool rocket, in_settings, menu_dirty;
 
@@ -236,7 +239,7 @@ static void draw_rocket(void) {
 static void draw_main(void) {
 	ui_begin(GFX_TOP);
 	ui_frame(NULL);
-	for (int i = 0; i < (rocket ? 7 : 6); i++) {
+	for (int i = 0; i < (rocket ? 8 : 7); i++) {
 		char line[32];
 		snprintf(line, sizeof line, " %-12s %s ", files[i].name, files[i].type);
 		if (i == pick) ui_mark(1, 2 + i, line); else ui_text(1, 2 + i, UI_WHITE, "%s", line);
@@ -255,11 +258,21 @@ static void draw_main(void) {
 		if (top > level_count - 9) top = level_count > 9 ? level_count - 9 : 0;
 		for (int i = top; i < level_count && i < top + 9; i++) {
 			char line[32];
-			snprintf(line, sizeof line, " %02d %-16s", i + 1, level_name[i]);
+			snprintf(line, sizeof line, " %02d %-16s %c", i + 1, level_name[i], save_has_cleared(slot_now, i) ? '*' : ' ');
 			if (i == level_pick) ui_mark(2, 2 + i - top, line); else ui_text(2, 2 + i - top, UI_WHITE, "%s", line);
 		}
+	} else if (open_file == F_SAVES + 1) {
+		ui_frame("SAVES");
+		for (int i = 0; i < SLOTS; i++) {
+			char line[40];
+			snprintf(line, sizeof line, " %c slot%d.sav  %s", i == slot_now ? '*' : ' ', i + 1, slots[i].used ? "" : "empty");
+			if (i == slot_pick) ui_mark(2, 2 + i * 3, line); else ui_text(2, 2 + i * 3, UI_WHITE, "%s", line);
+			if (slots[i].used)
+				ui_text(5, 3 + i * 3, UI_GREY, "level %02d  %d done  endless %d", (int)slots[i].level + 1, save_cleared_count(i), (int)slots[i].best);
+		}
+		if (erasing) ui_text(2, 11, UI_WHITE, "X again erases slot%d.sav", slot_pick + 1);
 	} else draw_readme();
-	ui_text(2, 13, UI_GREY, open_file == F_LEVELS + 1 ? "A play  B back  L/R jump" : open_file ? "B back" : "A open");
+	ui_text(2, 13, UI_GREY, open_file == F_LEVELS + 1 ? "A play  B back  L/R jump" : open_file == F_SAVES + 1 ? "A use  X erase  B back" : open_file ? "B back" : "A open");
 	ui_end();
 }
 
@@ -267,7 +280,7 @@ void main_open(void) { pick = open_file = code = 0; in_settings = false; menu_di
 
 int main_step(u32 down, const touchPosition *touch) {
 	static const u32 secret[10] = {KEY_DUP, KEY_DUP, KEY_DDOWN, KEY_DDOWN, KEY_DLEFT, KEY_DRIGHT, KEY_DLEFT, KEY_DRIGHT, KEY_B, KEY_A};
-	int done = DO_NOTHING, n = rocket ? 7 : 6;
+	int done = DO_NOTHING, n = rocket ? 8 : 7;
 	frame++;
 	if (in_settings) {
 		int r = pause_step(down, touch);
@@ -289,7 +302,18 @@ int main_step(u32 down, const touchPosition *touch) {
 			if (down & (KEY_L | KEY_DLEFT)) step = -8;
 			if (down & (KEY_R | KEY_DRIGHT)) step = 8;
 		}
-		if (step) level_pick = (level_pick + step + level_count) % level_count, menu_dirty = true;
+		if (open_file == F_SAVES + 1) {
+			int move = down & (KEY_DUP | KEY_CPAD_UP) ? SLOTS - 1 : down & (KEY_DDOWN | KEY_CPAD_DOWN) ? 1 : 0;
+			if (move) slot_pick = (slot_pick + move) % SLOTS, erasing = false, menu_dirty = true;
+			else if (down & KEY_X) {
+				if (erasing) save_erase(slot_pick), erasing = false;
+				else erasing = slots[slot_pick].used;
+				menu_dirty = true;
+			} else if (down & KEY_A) save_pick(slot_pick), erasing = false, menu_dirty = true;
+			else if (down & (KEY_B | KEY_START)) open_file = 0, erasing = false, menu_dirty = true;
+			saved_level = slots[slot_now].level;
+		}
+		else if (step) level_pick = (level_pick + step + level_count) % level_count, menu_dirty = true;
 		else if (open_file == F_LEVELS + 1 && (down & KEY_A)) done = DO_START, menu_level = level_pick;
 		else if (down & (KEY_B | KEY_A | KEY_START)) open_file = 0, menu_dirty = true;
 	} else {
@@ -300,7 +324,7 @@ int main_step(u32 down, const touchPosition *touch) {
 			if (pick == F_PLAY) done = DO_START, menu_level = saved_level;
 			else if (pick == F_QUIT) done = DO_QUIT;
 			else if (pick == F_SETTINGS) { in_settings = true; pause_open(); page = 1; pause_step(0, touch); return DO_NOTHING; }
-			else open_file = pick + 1, frame = 0, level_pick = saved_level;
+			else open_file = pick + 1, frame = 0, level_pick = saved_level, slot_pick = slot_now;
 		}
 	}
 	// drawn twice over, so both of the top screen's buffers hold it

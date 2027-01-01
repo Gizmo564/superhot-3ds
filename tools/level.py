@@ -525,16 +525,20 @@ def enemies(sc, fields, code):
         if weapon == 'melee':
             g = re.search(r'  MeleeWeapon: \{fileID: -?\d+, guid: (\w+)', init)
             weapon = kind_of(sc.asset(g.group(1))) if g else 'fist'
+        # how fast he handles his weapon, where the spawner's settings say so
+        m = re.search(r'  weaponSpeedMultiplier: ([\d.]+)', init)
+        pace = float(m.group(1)) if m and 'overrideWeaponSpeedMultiplier: 1' in init else 1.0
         if sender is not None:
-            templates[sender].append(weapon)
+            templates[sender].append((weapon, pace))
             continue
         pos, yaw = sc.place(go)
-        out.append(((wave, 0), weapon, pos, yaw))
+        out.append(((wave, 0), weapon, pos, yaw, pace))
     for go, points, count, most in senders:
         wave = next((called[g] for g in sc.chain(go) if g in called), 0)
         for n in range(count if templates[go] else 0):
             pos, yaw = sc.place(points[n % len(points)])
-            out.append(((wave, 1 + n // max(1, most)), templates[go][n % len(templates[go])], pos, yaw))
+            weapon, pace = templates[go][n % len(templates[go])]
+            out.append(((wave, 1 + n // max(1, most)), weapon, pos, yaw, pace))
     order = sorted({e[0] for e in out})
     out = [(order.index(e[0]), *e[1:]) for e in out]
     if left:
@@ -630,7 +634,7 @@ def convert(name, out, bake=True):
     foes = enemies(sc, fields, code)
     with open(out + '/spawns.bin', 'wb') as o:
         o.write(struct.pack('<I', len(foes)))
-        for wave, _, pos, facing in foes:
+        for wave, _, pos, facing, _ in foes:
             o.write(struct.pack('<I4f', wave, *pos, facing))
     kept = lights[:MAX_LIGHTS]
     with open(out + '/lights.bin', 'wb') as o:
@@ -643,8 +647,8 @@ def convert(name, out, bake=True):
         o.write('start %.3f %.3f %.3f %.3f\n' % (*start, yaw))
         if give:
             o.write('give %s\n' % kind_of(sc.asset(give.group(1))))
-        for wave, weapon, pos, facing in foes:
-            o.write('enemy %d %s %.3f %.3f %.3f %.3f\n' % (wave, weapon, *pos, facing))
+        for wave, weapon, pos, facing, pace in foes:
+            o.write('enemy %d %s %.3f %.3f %.3f %.3f %.2f\n' % (wave, weapon, *pos, facing, pace))
         for kind, pos, obj in lying:
             o.write('item %s %.3f %.3f %.3f %s\n' % (kind, *pos, obj))
         for go, move in moving:

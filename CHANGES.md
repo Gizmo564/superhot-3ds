@@ -1,3 +1,7 @@
+# 1.0.1
+
+- The animated HOME Menu banner is in branding/banner-animated/. The game itself is unchanged.
+
 # 1.0.0
 
 New

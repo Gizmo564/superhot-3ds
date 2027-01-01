@@ -202,6 +202,36 @@ int main(int argc, char **argv) {
 		CHECK(glow_vertices(glow, cam, (const float(*)[3])lamps, 2) == 2 * GLOW_VERTS, "soft light made for each lamp");
 	}
 
+	{ // body swap: you trade places, he is left without his gun, and it has to recharge
+		game_swap_rule(1);
+		game_reset(FOES_PISTOLS);
+		game_stress(); // nobody can shoot you while they arrive
+		for (int k = 0; k < 120; k++) game_update(1.0f / 60, 1.0f / 60, feet, eye, (float[3]){0, 0, -1});
+		game_enemy(0, &fr, e, &eyaw, &ap);
+		float me[3] = {feet[0], feet[1], feet[2]}, from[3] = {me[0], me[1] + eye, me[2]}, yw = 0;
+		float fw[3] = {e[0] - from[0], e[1] + 1.2f - from[1], e[2] - from[2]}, len = hypotf(hypotf(fw[0], fw[1]), fw[2]);
+		for (int k = 0; k < 3; k++) fw[k] /= len;
+		float was[3] = {e[0], e[1], e[2]}, now[3];
+		bool done = game_swap(me, from, fw, &yw);
+		game_enemy(0, &fr, now, &eyaw, &ap);
+		CHECK(done && hypotf(me[0] - was[0], me[2] - was[2]) < 0.01f && hypotf(now[0] - feet[0], now[2] - feet[2]) < 0.01f,
+		      "swap %d: you at %.1f %.1f, he at %.1f %.1f", done, me[0], me[2], now[0], now[2]);
+		CHECK(!game_swap_ready(), "swap ready again at once");
+		game_swap_rule(2);
+	}
+
+	{ // endless: they come back once all are down; challenge rules stop you taking things
+		game_rules(true, CH_HANDS);
+		game_reset(FOES_PISTOLS);
+		int all = game_enemies_left();
+		game_stress();
+		for (int n = 0; n < 60 && game_enemies_left(); n++) for (int i = 0; i < MAX_SPAWNS; i++) game_break(i, head);
+		game_update(1.0f / 60, 1.0f / 60, feet, eye, (float[3]){0, 0, -1});
+		CHECK(game_enemies_left() == all && !game_ending() && game_kills() >= all, "endless: %d back of %d, %d down", game_enemies_left(), all, game_kills());
+		CHECK(game_player()->held == IT_FIST && !game_take(head, (float[3]){0, 0, -1}), "bare hands takes nothing");
+		game_rules(false, CH_NONE);
+	}
+
 	{ // an enemy behind you waits longer than one you can see
 		float t[2];
 		for (int behind = 0; behind < 2; behind++) {

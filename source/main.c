@@ -23,7 +23,7 @@
 #include "crt.h"
 #include "ui.h"
 
-#define VERSION "0.11.0"
+#define VERSION "0.12.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -188,6 +188,7 @@ static void play_sounds(const float *ear, const float *right, float timeScale, f
 	if (!sound) return;
 	float timePitch = sound_time(&soundScale, timeScale, dt);
 	for (int k = 0; k < n; k++) {
+		if (set.mute_words && (e[k].kind == SND_SUPER || e[k].kind == SND_HOT)) continue;
 		int v = 0; // a free voice, or else the one that started longest ago
 		for (int i = 0; i < VOICES; i++) {
 			if (!voice_busy(i)) { v = i; break; }
@@ -719,6 +720,35 @@ static int vignette(Vtx *v, float unit) {
 	return n;
 }
 
+// a box in screen pixels, in front of everything at the depth 3D leaves alone
+static int tint_box(Vtx *v, float unit, float x0, float y0, float x1, float y1, int r, int g, int b, int a) {
+	static const int corner[6][2] = {{0, 0}, {0, 1}, {1, 1}, {0, 0}, {1, 1}, {1, 0}};
+	for (int k = 0; k < 6; k++) {
+		float x = ((corner[k][0] ? x1 : x0) - 200) * unit, y = (120 - (corner[k][1] ? y1 : y0)) * unit;
+		v[k] = (Vtx){cam[0] + cf[0] * FOCUS + cr[0] * x + cu[0] * y, cam[1] + cf[1] * FOCUS + cr[1] * x + cu[1] * y,
+		             cam[2] + cf[2] * FOCUS + cr[2] * x + cu[2] * y, r, g, b, a};
+	}
+	return 6;
+}
+
+static int screen_effects(Vtx *v, float unit) {
+	static const u8 tints[5][3] = {{0, 0, 0}, {255, 150, 60}, {60, 140, 255}, {70, 230, 110}, {255, 190, 0}};
+	int n = 0;
+	if (set.tint) n += tint_box(v + n, unit, -60, -40, 460, 280, tints[set.tint][0], tints[set.tint][1], tints[set.tint][2], 30);
+	if (set.scan)
+		for (int y = 0; y < 240; y += 3) n += tint_box(v + n, unit, -60, y, 460, y + 1, 0, 0, 0, 55);
+	if (set.grain) { // new specks every frame
+		static u32 seed = 1;
+		for (int i = 0; i < 220; i++) {
+			seed = seed * 1664525u + 1013904223u;
+			float x = (seed >> 8) % 400, y = (seed >> 20) % 240;
+			int white = seed >> 31 ? 255 : 0;
+			n += tint_box(v + n, unit, x, y, x + 1.5f, y + 1.5f, white, white, white, 70);
+		}
+	}
+	return n;
+}
+
 // level pieces nearest first, so hidden pixels behind them are never shaded
 static u16 order[MAX_CHUNKS];
 static void sort_chunks(void) {
@@ -787,6 +817,15 @@ static int crosshair(Vtx *v) {
 	static const float quad[6][2] = {{0, -1}, {1, -1}, {1, 1}, {0, -1}, {1, 1}, {0, 1}};
 	static const float axis[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 	int n = 0;
+	if (set.cross == 2) return 0;
+	if (set.cross == 1) { // a dot
+		for (int k = 0; k < 6; k++) {
+			float x = s * 1.4f * (quad[k][0] * 2 - 1), y = s * 1.4f * quad[k][1];
+			v[n++] = (Vtx){cam[0] + cf[0] * dist + cr[0] * x + cu[0] * y, cam[1] + cf[1] * dist + cr[1] * x + cu[1] * y,
+			               cam[2] + cf[2] * dist + cr[2] * x + cu[2] * y, 20, 20, 20, 255};
+		}
+		return n;
+	}
 	for (int a = 0; a < 4; a++)
 		for (int k = 0; k < 6; k++) {
 			float along = s * (1.5f + 2.5f * quad[k][0]), across = s * 0.45f * quad[k][1];
@@ -1151,6 +1190,12 @@ int main(void) {
 			}
 		}
 		game_options(set.endless, set.bounce, set.muzzle);
+		game_rules(set.waves, set.challenge);
+#ifdef FAITHFUL
+		game_swap_rule(0);
+#else
+		game_swap_rule(set.swap);
+#endif
 		drawn = set.corners ? &shaded : &level;
 		if (restart) {
 			if (stage != loaded) {
@@ -1214,19 +1259,21 @@ int main(void) {
 			}
 		} else if (at == PLAYING && !wasPaused && !restart && crt <= 0) {
 			float turnRate = 0;
+			static const float speeds[6] = {0.5f, 0.75f, 1, 1.25f, 1.5f, 2};
+			float look_speed = speeds[set.look];
 			if (set.gyro && calibrated) {
 				float rx = (g.x - biasX) / dpsPerRaw, rz = (g.z - biasZ) / dpsPerRaw; // x tilts, z turns
 				if (fabsf(rz) < 1.5f) rz = 0;
 				if (fabsf(rx) < 1.5f) rx = 0;
-				yaw += (set.turnflip ? -1 : 1) * C3D_AngleFromDegrees(rz * dt);
-				pitch += (set.tiltflip ? 1 : -1) * C3D_AngleFromDegrees(rx * dt);
+				yaw += (set.turnflip ? -1 : 1) * C3D_AngleFromDegrees(rz * dt) * look_speed;
+				pitch += (set.tiltflip ? 1 : -1) * C3D_AngleFromDegrees(rx * dt) * look_speed;
 				turnRate = hypotf(rx, rz);
 			}
 			// buttons: looking around that does not move time, for when you cannot turn your body
-			if (held & KEY_Y) yaw += 1.5f * dt;
-			if (held & KEY_A) yaw -= 1.5f * dt;
-			if (held & KEY_X) pitch += 1.5f * dt;
-			if (held & KEY_B) pitch -= 1.5f * dt;
+			if (held & KEY_Y) yaw += 1.5f * look_speed * dt;
+			if (held & KEY_A) yaw -= 1.5f * look_speed * dt;
+			if (held & KEY_X) pitch += 1.5f * look_speed * dt;
+			if (held & KEY_B) pitch -= 1.5f * look_speed * dt;
 			if (pitch > 1.5f) pitch = 1.5f;
 			if (pitch < -1.5f) pitch = -1.5f;
 
@@ -1234,7 +1281,8 @@ int main(void) {
 			if (!game_player_hit()) {
 				circlePosition pad;
 				hidCircleRead(&pad);
-				float side = abs(pad.dx) > 20 ? pad.dx / 156.0f : 0, fwd = abs(pad.dy) > 20 ? pad.dy / 156.0f : 0;
+				int dead = set.pad == 0 ? 10 : set.pad == 2 ? 45 : 20;
+				float side = abs(pad.dx) > dead ? pad.dx / 156.0f : 0, fwd = abs(pad.dy) > dead ? pad.dy / 156.0f : 0;
 				float len = hypotf(side, fwd);
 				if (len > 1) side /= len, fwd /= len;
 				float sy = sinf(yaw), cy = cosf(yaw), ox = feet[0], oz = feet[2];
@@ -1255,28 +1303,33 @@ int main(void) {
 
 			// what the shoulder buttons ask for
 			bool use = false, take = false, toss = false;
+			u32 TAKE = set.lefty ? KEY_L : KEY_R, TOSS = set.lefty ? KEY_R : KEY_L;
 			if (game_player_hit()) {
 				if (down & (KEY_R | KEY_L)) restart = true;
-			} else if (!set.scheme) { // A: R takes what you are looking at, or else uses what you hold; L throws
-				if (down & KEY_R) {
+			} else { // R takes what you look at or uses what you hold; L throws; both together swap bodies
+				bool can_swap = game_swap_ready();
+				bool r = down & TAKE;
+				// only when a swap is possible does either button wait a moment for the other
+				if (down & TOSS) pendL = can_swap ? 0.07f : 0.001f;
+				if (r && can_swap) pendR = 0.07f, r = false;
+				if (pendL > 0 && (pendR > 0 || (down & TAKE))) {
+					pendL = pendR = 0; r = false;
+					if (game_swap(feet, head, fw, &yaw)) vy = 0;
+				}
+				if (pendL > 0 && (pendL -= dt) <= 0) toss = true;
+				if (pendR > 0 && (pendR -= dt) <= 0) r = true;
+				if (r) {
 					const Player *me = game_player();
 					bool gunless = me->held == IT_FIST || ((me->held == IT_PISTOL || me->held == IT_SHOTGUN || me->held == IT_RIFLE) && me->ammo <= 0);
-					if (game_target(head, fw) >= 0 && (gunless || game_player()->aimed)) take = true;
+					if (game_target(head, fw) >= 0 && (gunless || me->aimed)) take = true;
 					else use = true;
 				}
-				toss = down & KEY_L;
-			} else { // B: R takes, L uses, both together throw; each waits a moment for the other
-				if (down & KEY_R) pendR = 0.1f;
-				if (down & KEY_L) pendL = 0.1f;
-				if (pendL > 0 && pendR > 0) toss = true, pendL = pendR = 0;
-				if (pendL > 0 && (pendL -= dt) <= 0) use = true;
-				if (pendR > 0 && (pendR -= dt) <= 0) take = true;
 			}
 			if ((use || take) && game_grab(feet, aim)) use = take = false;
 			if (take) game_take(head, fw);
 			if (toss) game_throw(head, fw);
 			if (use) game_attack(head, fw), trigger = true;
-			else if (!(held & (set.scheme ? KEY_L : KEY_R))) trigger = false;
+			else if (!(held & TAKE)) trigger = false;
 			else if (trigger) game_hold(dt, head, fw);
 
 			float target = time_scale_target(walked, turnRate);
@@ -1333,6 +1386,7 @@ int main(void) {
 			if (!nover) nover = crosshair(dyn + ndyn);
 			if (word && !game_ending() && game_taken() < 0) nover += say_vertices(dyn + ndyn + nover, word, unit);
 			if (set.vignette) nover += vignette(dyn + ndyn + nover, unit);
+			nover += screen_effects(dyn + ndyn + nover, unit);
 		}
 		GSPGPU_FlushDataCache(dyn, (ndyn + nover) * sizeof(Vtx));
 		build_flash(flashV);
@@ -1358,7 +1412,7 @@ int main(void) {
 			static float cpuShown, gpuShown;
 			if (frame % 20 == 1) cpuShown = C3D_GetProcessingTime(), gpuShown = C3D_GetDrawingTime();
 			Hud hud = {me->held, me->ammo, me->target, game_enemies_left(), game_ending(), me->aimed, game_player_hit(),
-			           set.foes != FOES_OFF && !game_enemies_left() && game_taken() < 0, sound, fpsShown, cpuShown, gpuShown, age, tris, level_name[loaded]};
+			           set.foes != FOES_OFF && !game_enemies_left() && game_taken() < 0, sound, game_swap_ready(), set.waves ? game_kills() : -1, fpsShown, cpuShown, gpuShown, age, tris, level_name[loaded]};
 			hud_draw(&hud, redraw);
 			redraw = false;
 		}

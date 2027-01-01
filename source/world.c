@@ -49,7 +49,17 @@ static void tri_cells(const float *t, int *x0, int *x1, int *z0, int *z1) {
 	*z0 = clampi((int)floorf(az - min_z), 0, gh - 1); *z1 = clampi((int)floorf(bz - min_z), 0, gh - 1);
 }
 
+static float (*bounds)[6]; // each triangle's box: x, y, z lows then highs, so that most tests end early
 bool world_init(const float *tris, uint32_t n, uint32_t doors) {
+	free(bounds);
+	bounds = malloc(n * sizeof *bounds);
+	if (!bounds) return false;
+	for (uint32_t i = 0; i < n; i++)
+		for (int k = 0; k < 3; k++) {
+			const float *t = tris + i * 9;
+			bounds[i][k] = fminf(t[k], fminf(t[k + 3], t[k + 6]));
+			bounds[i][k + 3] = fmaxf(t[k], fmaxf(t[k + 3], t[k + 6]));
+		}
 	T = tris;
 	door_first = doors;
 	float max_x = -1e9f, max_z = -1e9f;
@@ -115,9 +125,12 @@ float world_ray(const float o[3], const float d[3], float max, float *ny) {
 	float dtx = fabsf(d[0]) > 1e-6f ? fabsf(1 / d[0]) : 1e9f, dtz = fabsf(d[2]) > 1e-6f ? fabsf(1 / d[2]) : 1e9f;
 	float tx = fabsf(d[0]) > 1e-6f ? (d[0] > 0 ? x + 1 - fx : fx - x) * dtx : 1e9f;
 	float tz = fabsf(d[2]) > 1e-6f ? (d[2] > 0 ? z + 1 - fz : fz - z) * dtz : 1e9f;
+	bool plumb = d[0] == 0 && d[2] == 0; // straight down or up: only triangles over or under this spot
 	for (;;) {
 		if (x >= 0 && x < gw && z >= 0 && z < gh)
 			for (uint32_t i = start[z * gw + x]; i < start[z * gw + x + 1]; i++) {
+				const float *b = bounds[list[i]];
+				if (plumb && (o[0] < b[0] - 0.02f || o[0] > b[3] + 0.02f || o[2] < b[2] - 0.02f || o[2] > b[5] + 0.02f)) continue;
 				if (SKIP(list[i])) continue;
 				const float *t = T + list[i] * 9;
 				float dist;
@@ -183,10 +196,13 @@ static void push_out(float *feet) {
 		int z0 = clampi((int)floorf(feet[2] - RADIUS - min_z), 0, gh - 1), z1 = clampi((int)floorf(feet[2] + RADIUS - min_z), 0, gh - 1);
 		for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++)
 			for (uint32_t i = start[z * gw + x]; i < start[z * gw + x + 1]; i++) {
+				const float *b = bounds[list[i]];
+				float y = feet[1] + heights[h];
+				if (b[1] > y + RADIUS || b[4] < y - RADIUS || b[0] > feet[0] + RADIUS || b[3] < feet[0] - RADIUS ||
+				    b[2] > feet[2] + RADIUS || b[5] < feet[2] - RADIUS) continue;
 				if (SKIP(list[i])) continue;
 				const float *t = T + list[i] * 9;
 				float c[3] = {feet[0], feet[1] + heights[h], feet[2]}, q[3], d[3];
-				if (fminf(t[1], fminf(t[4], t[7])) > c[1] + RADIUS || fmaxf(t[1], fmaxf(t[4], t[7])) < c[1] - RADIUS) continue;
 				closest(c, t, t + 3, t + 6, q);
 				sub(d, c, q);
 				if (dot(d, d) >= RADIUS * RADIUS) continue;
@@ -248,6 +264,11 @@ static int turn_of[MAX_SPAWNS], turns, turn_now; // who comes in which turn
 static int level_weapon[MAX_SPAWNS], level_nitems;
 static struct { int kind; float p[3]; } level_item[MAX_ITEMS];
 static bool gated = true;
+static bool swap_story;        // this level's script gives you the body swap
+static int swap_rule;
+static bool again;             // endless: enemies of this level keep coming back
+static int challenge, kills;
+static float swap_wait;        // game seconds until it can be used again
 static float level_start[3], level_yaw;
 #define TRAIL_FADE 0.35f
 static Bullet bullet[MAX_BULLETS];
@@ -422,7 +443,7 @@ int game_target(const float eye[3], const float fw[3]) {
 
 bool game_take(const float eye[3], const float fw[3]) {
 	int i = game_target(eye, fw);
-	if (i < 0 || hit) return false;
+	if (i < 0 || hit || challenge == CH_KATANA || challenge == CH_HANDS) return false;
 	Item *it = &item[i];
 	if (me.held != IT_FIST) { // swap: what you had drops where you stand
 		float p[3] = {eye[0] + fw[0] * 0.4f, eye[1] - 0.4f, eye[2] + fw[2] * 0.4f};
@@ -438,7 +459,7 @@ bool game_take(const float eye[3], const float fw[3]) {
 }
 
 bool game_throw(const float eye[3], const float fw[3]) {
-	if (me.held == IT_FIST || hit) return false;
+	if (me.held == IT_FIST || hit || challenge == CH_KATANA) return false;
 	float p[3] = {eye[0] + fw[0] * 0.3f, eye[1] - 0.1f, eye[2] + fw[2] * 0.3f};
 	Item *it = add_item(me.held, me.ammo < 0 ? 0 : me.ammo, p);
 	if (!it) return false;
@@ -562,7 +583,7 @@ bool game_attack(const float eye[3], const float fw[3]) {
 		shoot(eye, fw);
 		return true;
 	}
-	if (breakable(k) || (k == IT_BAT && me.ammo == 0)) return game_throw(eye, fw); // these have no swing
+	if (breakable(k) || (k == IT_BAT && me.ammo == 0) || (challenge == CH_THROW && is_gun(k))) return game_throw(eye, fw); // these have no swing
 	return melee(eye, fw);
 }
 
@@ -710,6 +731,7 @@ static int weapon_named(const char *w) {
 #define MAX_LAID (MAX_ITEMS - 16) // leave room for what gets dropped
 bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 	int nfoes = 0;
+	swap_story = false;
 	bool cage = false, later = false;
 	char line[128], word[32];
 	memset(level_weapon, 0, sizeof level_weapon);
@@ -728,6 +750,8 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 				memcpy(level_item[level_nitems++].p, p, sizeof p);
 			} else if (glass) continue;
 			else if (!strncmp(line, "scene CageFight", 15)) cage = true;
+			else if (!strncmp(line, "script ", 7)) // TeleportPower: only these three scripts of ours
+				swap_story = strstr(line, "TheyAreYourTools") || strstr(line, "CezaryFall") || strstr(line, "TowerTop");
 			else if (!strncmp(line, "gated", 5)) later = true; // doors that open with the second wave
 			else if (sscanf(line, "give %31s", word) == 1 && (k = weapon_named(word)) >= 0) *give = k;
 			else if (sscanf(line, "enemy %d %31s", &wave, word) == 2 && nfoes < MAX_SPAWNS) {
@@ -749,7 +773,32 @@ static int weapon_for(int foes, int i) {
 	     : foes == FOES_BATS ? IT_BAT : foes == FOES_MIXED ? mixed[i % 8] : IT_FIST;
 }
 
+static bool clear_line(const float *a, const float *b) {
+	float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, len = sqrtf(dot(d, d));
+	for (int k = 0; k < 3; k++) d[k] /= len;
+	see_through = true;
+	bool open = world_ray(a, d, len, 0) >= len;
+	see_through = false;
+	return open;
+}
+
+// one enemy as he is when the level begins
+static void spawn_enemy(int i) {
+	Enemy *e = &enemy[i];
+	*e = (Enemy){.alive = true, .present = turn_of[i] == 0, .appear = 1, .blend = 1, .p = {S[i].x, S[i].y, S[i].z}, .yaw = S[i].yaw,
+	             .cool = 1.0f + (i % 8) * 0.4f, .weapon = weapon_for(mode, i), .clip = CLIP_IDLE, .leg = {S[i].yaw, S[i].yaw}};
+	float g, q[3] = {e->p[0], e->p[1], e->p[2]};
+	if (nav_snap(q)) { // off the floor: a little way is just the map's margin, a wall between is a portal
+		float a[3] = {q[0], q[1] + 1, q[2]}, b[3] = {e->p[0], q[1] + 1, e->p[2]};
+		if (hypotf(q[0] - e->p[0], q[2] - e->p[2]) > 0.6f && !clear_line(a, b)) e->entering = true, memcpy(e->in, q, 12);
+		else memcpy(e->p, q, 12);
+	}
+	if (world_ground(e->p, &g)) e->p[1] = g;
+	else e->floating = true; // nothing under him in this cut-down level: he stays where he was put
+}
+
 void game_reset(int foes) {
+	swap_wait = 0; kills = 0;
 	mode = foes;
 	memset(enemy, 0, sizeof enemy);
 	memset(bullet, 0, sizeof bullet);
@@ -758,7 +807,8 @@ void game_reset(int foes) {
 	memset(chip, 0, sizeof chip);
 	memset(flash, 0, sizeof flash);
 	memset(pane_gone, 0, sizeof pane_gone);
-	me = (Player){.held = start_with, .ammo = rounds(start_with), .target = -1, .swing = -1, .anim = -1};
+	int held = challenge == CH_KATANA ? IT_KATANA : challenge == CH_HANDS ? IT_FIST : start_with;
+	me = (Player){.held = held, .ammo = rounds(held), .target = -1, .swing = -1, .anim = -1};
 	memset(shift, 0, sizeof shift);
 	cool = 0; held_for = 0;
 	hit = immortal = false;
@@ -770,20 +820,7 @@ void game_reset(int foes) {
 	for (int i = 0; i < level_nitems; i++) lay(level_item[i].kind, level_item[i].p);
 	if (laying) lay_out();
 	if (mode == FOES_OFF) return;
-	for (int i = 0; i < nspawn; i++) {
-		Enemy *e = &enemy[i];
-		*e = (Enemy){.alive = true, .present = turn_of[i] == 0, .appear = 1, .blend = 1, .p = {S[i].x, S[i].y, S[i].z}, .yaw = S[i].yaw,
-		             .cool = 1.0f + i * 0.4f, .weapon = weapon_for(foes, i), .clip = CLIP_IDLE, .leg = {S[i].yaw, S[i].yaw}};
-		float g;
-		float q[3] = {e->p[0], e->p[1], e->p[2]};
-		if (nav_snap(q)) { // off the floor: a little way is just the map's margin, a wall between is a portal
-			float a[3] = {q[0], q[1] + 1, q[2]}, b[3] = {e->p[0], q[1] + 1, e->p[2]};
-			if (hypotf(q[0] - e->p[0], q[2] - e->p[2]) > 0.6f && !clear_line(a, b)) e->entering = true, memcpy(e->in, q, 12);
-			else memcpy(e->p, q, 12);
-		}
-		if (world_ground(e->p, &g)) e->p[1] = g;
-		else e->floating = true; // nothing under him in this cut-down level: he stays where he was put
-	}
+	for (int i = 0; i < nspawn; i++) spawn_enemy(i);
 	if (!nspawn) { // a level with nobody in it: the pyramid is just ahead
 		ending = 0;
 		prize[0] = level_start[0] - sinf(level_yaw) * 1.5f; prize[1] = level_start[1] + 1.1f; prize[2] = level_start[2] - cosf(level_yaw) * 1.5f;
@@ -996,9 +1033,10 @@ static void shatter(Enemy *e, const float *bv, const float *at) {
 	float back[3] = {e->p[0] - bv[0], e->p[1], e->p[2] - bv[2]}; // it pops up towards whoever broke him
 	disarm(e, back);
 	e->alive = false;
+	kills++;
 	emit(SND_SHATTER, at);
 	emit(SND_CRUSH, at);
-	if (!game_enemies_left() && !hit && ending < 0) {
+	if (!again && !game_enemies_left() && !hit && ending < 0) {
 		ending = 0;
 		immortal = true; // you have won: a bullet still in the air cannot take that back
 		prize[0] = e->p[0]; prize[1] = e->p[1] + 1.1f; prize[2] = e->p[2];
@@ -1098,15 +1136,6 @@ static void set_clip(Enemy *e, int clip) {
 		e->blend = 0;
 		e->clip = clip; e->t = 0; e->struck = false;
 	}
-}
-
-static bool clear_line(const float *a, const float *b) {
-	float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, len = sqrtf(dot(d, d));
-	for (int k = 0; k < 3; k++) d[k] /= len;
-	see_through = true;
-	bool open = world_ray(a, d, len, 0) >= len;
-	see_through = false;
-	return open;
 }
 
 // one pull of an enemy's trigger: sideways from the way the body faces, up and down from the arm
@@ -1307,6 +1336,30 @@ void game_stress(void) {
 	immortal = true;
 }
 
+void game_rules(bool endless_waves, int rule) { again = endless_waves; challenge = rule; }
+int game_kills(void) { return kills; }
+void game_swap_rule(int rule) { swap_rule = rule; }
+bool game_swap_ready(void) { return !hit && swap_wait <= 0 && (swap_rule == 1 || (swap_rule == 0 && swap_story)); }
+
+// PlayerActions.Possess: you stand where he stood and look as he looked; he is left where you were, without
+// his weapon. TeleportPower.cooldownTime is 3 seconds.
+bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw) {
+	if (!game_swap_ready()) return false;
+	Enemy *e = aimed_at(eye, fw, 30);
+	if (!e || e->entering || e->appear < 1) return false;
+	float mine[3] = {feet[0], feet[1], feet[2]}, my_yaw = atan2f(-fw[0], -fw[2]);
+	memcpy(feet, e->p, 12);
+	*yaw = e->yaw;
+	memcpy(e->p, mine, 12);
+	e->yaw = my_yaw; e->vy = 0; e->floating = false;
+	float toward[3] = {feet[0] - mine[0], 0, feet[2] - mine[2]};
+	disarm(e, toward);
+	e->stun = e->stun_len = 1.0f;
+	swap_wait = 3;
+	emit(SND_PICKUP, feet);
+	return true;
+}
+
 bool game_break(int i, const float from[3]) {
 	Enemy *e = &enemy[i];
 	if (i >= nspawn || !e->alive || !e->present) return false;
@@ -1325,6 +1378,11 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 	nav_toward(feet);
 	for (int i = 0; i < nspawn; i++) standing |= enemy[i].alive && enemy[i].present;
 	if (turn_now + 1 < turns && mode != FOES_OFF && !standing) bring_next_turn(); // only once the last lot are all down
+	else if (again && !standing && nspawn && mode != FOES_OFF && !hit) { // endless: from the top
+		for (int i = 0; i < nspawn; i++) spawn_enemy(i), enemy[i].present = false;
+		turn_now = -1;
+		bring_next_turn();
+	}
 	if (!gated || turn_now > 0 || mode == FOES_OFF) {
 		door = fminf(1, door + dt);
 		world_set_doors(door > 0.3f);
@@ -1337,6 +1395,7 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 		if (!hit) { think(e, i, dt, feet, eye, look); turn(e, was, dt); }
 	}
 	update_items(dt, feet);
+	swap_wait -= dt;
 	for (int i = 0; i < MAX_FLASHES; i++) flash[i].life -= dt;
 	me.flash = fmaxf(0, me.flash - dt / FLASH_TIME);
 

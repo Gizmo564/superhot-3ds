@@ -9,7 +9,7 @@
 #define MAX_ENEMIES 8    // at once: a level with more sends them in turns
 #define MAX_SPAWNS 24
 #define MAX_PANES 96
-#define MAX_DYN_VERTS 54000
+#define MAX_DYN_VERTS 56000
 
 typedef struct { float x, y, z; uint8_t r, g, b, a; } Vtx;
 typedef struct { int16_t x, y, z, w; int8_t nx, ny, nz, nw; } PoseVtx; // millimetres, normal * 127
@@ -96,6 +96,14 @@ void game_update(float gdt, float rdt, const float feet[3], float eye, const flo
 int game_sounds(SoundEvent *out); // what has happened since the last call, at most MAX_SOUNDS
 void game_stress(void);     // everyone in at once and the player cannot be hurt
 bool game_break(int i, const float from[3]);
+enum { CH_NONE, CH_KATANA, CH_HANDS, CH_THROW, CH_COUNT }; // challenge rules
+void game_rules(bool endless_waves, int challenge);
+int game_kills(void);
+// body swap: 0 in the levels the story gives it to you, 1 everywhere, 2 never
+void game_swap_rule(int rule);
+bool game_swap_ready(void);
+// trade places with the enemy under the crosshair: feet and yaw become his, he gets yours, unarmed and reeling
+bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw);
 // bullets and guns; the last *clear vertices are see-through and must be drawn last
 int game_vertices(Vtx *out, const float cam[3], int *clear);
 // the crystal look, for unit vectors: surface normal and the way to the viewer

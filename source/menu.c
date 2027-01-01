@@ -8,7 +8,8 @@
 #include "world.h"
 
 #define CFG_VERSION 2
-static const Settings defaults = {CFG_VERSION, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, IT_COUNT, FOES_LEVEL, 0, 0, 0};
+static const Settings defaults = {CFG_VERSION, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, IT_COUNT, FOES_LEVEL, 0, 0, 0, 0, 0, 0,
+                                  2, 1, 0, 0, 0, 0, 0, 0};
 Settings set;
 char level_name[64][24];
 int level_count, menu_level, saved_level;
@@ -32,7 +33,15 @@ static const char *const ITEMS[IT_COUNT + 1] = {"fists", "pistol", "shotgun", "r
 static const char *const FOES[FOES_COUNT] = {"none", "fists", "pistols", "shotguns", "rifles", "bats", "mixed", "level's own"};
 static const char *const ONOFF[] = {"OFF", "ON"};
 static const char *const FLIP[] = {"NORMAL", "FLIPPED"};
-static const char *const SCHEME[] = {"A: R use, L throw", "B: R take, L use"};
+static const char *const SWAP[] = {"STORY", "ALWAYS", "OFF"};
+
+static const char *const RULES[CH_COUNT] = {"none", "katana only", "bare hands", "throw only"};
+
+static const char *const SPEED[] = {"50%", "75%", "100%", "125%", "150%", "200%"};
+static const char *const DEAD[] = {"small", "normal", "large"};
+static const char *const HANDS[] = {"R takes", "L takes"};
+static const char *const CROSS[] = {"CROSS", "DOT", "OFF"};
+static const char *const TINT[] = {"none", "warm", "cool", "green", "amber"};
 
 // ---- settings pages ----
 typedef struct { const char *label; int *value; int count; const char *const *names; int action; const char *note; } Row;
@@ -46,9 +55,19 @@ static const Row input_rows[] = {
 	RUN("Recalibrate gyro", DO_CALIBRATE),
 	{"Gyro turning", &set.turnflip, 2, FLIP, 0, NULL},
 	{"Gyro tilt", &set.tiltflip, 2, FLIP, 0, NULL},
-	{"Buttons", &set.scheme, 2, SCHEME, 0, "B scheme: L+R together throws"},
+	{"Look speed", &set.look, 6, SPEED, 0, "Gyro and Y A X B"},
+	{"Circle Pad dead zone", &set.pad, 3, DEAD, 0, NULL},
+	{"Trigger", &set.lefty, 2, HANDS, 0, "The other trigger throws"},
 	RUN("Restart level", DO_RESTART),
 	RUN("Quit to piOS", DO_MENU),
+};
+static const Row play_rows[] = {
+	{"Endless enemies", &set.waves, 2, ONOFF, NEEDS_RESTART, "The level's enemies keep coming"},
+	{"Challenge", &set.challenge, CH_COUNT, RULES, NEEDS_RESTART, NULL},
+#ifndef FAITHFUL // the Faithful build keeps the story's rule
+	{"Body swap", &set.swap, 3, SWAP, 0, "L+R on the enemy you aim at"},
+#endif
+	RUN("Restart level", DO_RESTART),
 };
 static const Row gfx_rows[] = {
 	ONOFF_ROW("Lighter 3D", lite3d, "In 3D, skip corners, bloom, AA"),
@@ -63,13 +82,19 @@ static const Row gfx_rows[] = {
 	ONOFF_ROW("Glowing insides", glow, NULL),
 	ONOFF_ROW("Distance haze", haze, NULL),
 	ONOFF_ROW("Vignette", vignette, NULL),
+	{"Crosshair", &set.cross, 3, CROSS, 0, NULL},
+	ONOFF_ROW("Scanlines", scan, NULL),
+	ONOFF_ROW("Film grain", grain, NULL),
+	{"Colour tint", &set.tint, 5, TINT, 0, NULL},
 	ONOFF_ROW("Full-detail enemies", detail, "Heavy: no far-away models"),
 	ONOFF_ROW("Show frame rate", fps, NULL),
 };
 static const char *const VOL[] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"};
+static const char *const UNMUTE[] = {"ON", "OFF"};
 static const Row audio_rows[] = {
 	{"Volume", &set.volume, 11, VOL, 0, NULL},
 	ONOFF_ROW("Slow with time", slow, NULL),
+	{"Word sounds", &set.mute_words, 2, UNMUTE, 0, NULL},
 };
 static const Row test_rows[] = {
 	{"Start holding", &set.weapon, IT_COUNT + 1, ITEMS, NEEDS_RESTART, NULL},
@@ -83,7 +108,7 @@ static const Row test_rows[] = {
 static const Row file_rows[] = {RUN("readme.txt", SHOW_README), RUN("credits.exe", SHOW_CREDITS)};
 #define N(a) (int)(sizeof a / sizeof *a)
 static const struct { const char *name; const Row *row; int n; } pages[] = {
-	{"INPUT", input_rows, N(input_rows)}, {"GFX", gfx_rows, N(gfx_rows)}, {"AUDIO", audio_rows, N(audio_rows)},
+	{"INPUT", input_rows, N(input_rows)}, {"PLAY", play_rows, N(play_rows)}, {"GFX", gfx_rows, N(gfx_rows)}, {"AUDIO", audio_rows, N(audio_rows)},
 	{"TEST", test_rows, N(test_rows)}, {"FILES", file_rows, N(file_rows)}};
 #define PAGES N(pages)
 #define SHOWN 8 // rows of a page visible at once, from console row 3
@@ -115,7 +140,7 @@ static void draw_pause(void) {
 		return;
 	}
 	ui_frame("SETTINGS");
-	for (int i = 0, c = 1; i < PAGES; c += strlen(pages[i].name) + 3, i++) {
+	for (int i = 0, c = 1; i < PAGES; c += strlen(pages[i].name) + 2, i++) {
 		char tab[12];
 		snprintf(tab, sizeof tab, " %s ", pages[i].name);
 		if (i == page) ui_mark(c, 1, tab); else ui_text(c, 1, UI_GREY, "%s", tab);
@@ -156,8 +181,8 @@ int pause_step(u32 down, const touchPosition *touch) {
 		if (down & KEY_L) turn = PAGES - 1;
 		if (down & KEY_R) turn = 1;
 		if ((down & KEY_TOUCH) && touch->py < 32) {
-			for (int i = 0, c = 1; i < PAGES; c += strlen(pages[i].name) + 3, i++)
-				if (touch->px >= c * 8 && touch->px < (c + (int)strlen(pages[i].name) + 3) * 8) turn = (i - page + PAGES) % PAGES;
+			for (int i = 0, c = 1; i < PAGES; c += strlen(pages[i].name) + 2, i++)
+				if (touch->px >= c * 8 && touch->px < (c + (int)strlen(pages[i].name) + 2) * 8) turn = (i - page + PAGES) % PAGES;
 		}
 		if (turn) page = (page + turn) % PAGES, sel = top_row = 0, dirty = true;
 		int n = pages[page].n;
@@ -301,7 +326,7 @@ void hud_draw(const Hud *h, bool force) {
 	static char last[200];
 	char now[200];
 	snprintf(now, sizeof now, "%d %d %d %d %d %d%d%d %d %d %.0f %.1f %.1f", h->held, h->ammo, h->target, h->enemies, h->ending, h->aimed, h->hit, h->done,
-	         said_count, set.scheme, set.fps ? h->fps : 0, set.fps ? h->cpu : 0, set.fps ? h->gpu : 0);
+	         said_count, h->swap * 1000 + h->score, set.fps ? h->fps : 0, set.fps ? h->cpu : 0, set.fps ? h->gpu : 0);
 	if (!force && !strcmp(now, last)) return;
 	strcpy(last, now);
 	ui_begin(GFX_BOTTOM);
@@ -314,12 +339,14 @@ void hud_draw(const Hud *h, bool force) {
 		ui_text(2, 7, UI_WHITE, "holding  %s", ITEMS[h->held]);
 		if (h->held == IT_PISTOL || h->held == IT_SHOTGUN || h->held == IT_RIFLE)
 			ui_text(2, 8, UI_WHITE, "ammo     %d%s", h->ammo > 0 ? h->ammo : 0, h->ammo > 0 ? "" : "  - throw it");
-		ui_text(2, 9, UI_GREY, "enemies  %d", h->enemies);
+		if (h->score >= 0) ui_text(2, 9, UI_GREY, "down     %d", h->score);
+		else ui_text(2, 9, UI_GREY, "enemies  %d", h->enemies);
 		if (h->target >= 0) {
 			char take[40];
 			snprintf(take, sizeof take, " R  take %s ", ITEMS[h->target]);
-			if (set.scheme || h->aimed || h->held == IT_FIST) ui_mark(2, 10, take);
+			if (h->aimed || h->held == IT_FIST) ui_mark(2, 10, take);
 		}
+		if (h->swap) ui_text(24, 9, UI_WHITE, "L+R swap");
 		if (h->hit) ui_mark(2, 11, " YOU WERE HIT - R to restart ");
 		else if (h->done) ui_text(2, 11, UI_WHITE, "all down - take the pyramid");
 		if (set.fps) ui_text(2, 12, UI_GREY, "%3.0f fps  cpu %4.1f gpu %4.1f ms", h->fps, h->cpu, h->gpu);

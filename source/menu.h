@@ -13,7 +13,13 @@ typedef struct {
 	int gyro, turnflip, tiltflip, scheme;
 	// testing
 	int weapon, foes, layout, endless;
-	int lite3d; // added later: must stay last, older settings files stop before it
+	int lite3d; // added later: older settings files stop before it
+	int swap;   // body swap: 0 story levels, 1 everywhere, 2 off
+	int waves, challenge; // endless enemies; challenge rule
+	// added in 0.12.0
+	int look, pad, lefty;               // look speed, Circle Pad dead zone, L and R exchanged
+	int cross, scan, grain, tint;       // crosshair style; screen effects
+	int mute_words;                     // no sound with the words
 } Settings;
 extern Settings set;
 
@@ -24,7 +30,8 @@ extern int level_count, menu_level, saved_level; // menu_level: which to start o
 
 typedef struct {
 	int held, ammo, target, enemies, ending;
-	bool aimed, hit, done, sound;
+	bool aimed, hit, done, sound, swap;
+	int score; // endless: how many are down, -1 otherwise
 	float fps, cpu, gpu, age; // age: seconds since the level began
 	unsigned tris;
 	const char *level;

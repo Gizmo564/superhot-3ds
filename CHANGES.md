@@ -23,3 +23,13 @@
 - Enemies do not blend walking and aiming: they show the walk while they move and shoot.
 - Levels are simplified to about 30,000 triangles, and enemies use fewer pieces.
 - At most 8 enemies are in a level at once; larger waves take turns.
+
+## 0.12.0
+
+- Body swap: aim at an enemy and press L and R together. You take his place and he is left in yours, unarmed and stunned. 3 second wait. By default it works in the levels whose scripts allow it (Settings, PLAY: story, always, off). L alone throws. The Faithful build keeps the story rule.
+- PLAY page: endless enemies (the level's enemies come back once all are down, and a count is shown), challenges (katana only, bare hands, throw only), restart level.
+- GFX page: crosshair (cross, dot, off), scanlines, film grain, colour tint. All effects are off by default. Colour fringing is not done.
+- INPUT page: look speed, Circle Pad dead zone, which trigger takes and which throws.
+- AUDIO page: word sounds on or off.
+- Faster collision checks: game logic took about 27% less time across all levels when timed on a computer. Not measured on a 3DS.
+- Levels can be replayed from the LEVELS folder, as before.

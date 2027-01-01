@@ -25,3 +25,6 @@ done
 # Hall of Fame: the hum under the whole fight, looped
 make_track hum -i $S/DisconnectLooping.ogg -af 'volume=0.35'
 make_track bye2 -i $S/R_Disconnecting_2.ogg -af 'volume=0.5,adelay=700:all=1,atrim=0:7'
+# 99DOG1 and 22HACKER: the glitch when you move out of turn, the disconnect hum, the security camera
+make_track glitch -i $S/R_Glitch_0.wav -af 'atrim=0:1'
+make_track camera -i $S/R_Camera_Weird.ogg -af 'atrim=0:20'

@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
 					float p[3] = {node[i][0], node[i][1], node[i][2]}, vy = 0, a = d * 6.2832f / 8;
 					for (int k = 0; k < 8; k++) world_move(p, cosf(a) * 0.07f, sinf(a) * 0.07f), world_fall(p, &vy, 1.0f / 60);
 					for (int k = 0; k < 90 && (vy < -0.5f); k++) world_fall(p, &vy, 1.0f / 60);
-					if (p[1] < s[1] - 14 || fabsf(p[0] - s[0]) > 60 || fabsf(p[2] - s[2]) > 60) continue;
+					if (p[1] < s[1] - 14 || fabsf(p[0] - s[0]) > 90 || fabsf(p[2] - s[2]) > 90) continue;
 					if (p[1] < low) low = p[1];
 					add(p);
 					// and with a running jump
@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
 						world_move(q, cosf(a) * WALK_SPEED / 60, sinf(a) * WALK_SPEED / 60);
 						world_fall(q, &up, 1.0f / 60);
 					}
-					if (world_grounded(q) && q[1] > s[1] - 14 && fabsf(q[0] - s[0]) <= 60 && fabsf(q[2] - s[2]) <= 60) add(q);
+					if (world_grounded(q) && q[1] > s[1] - 14 && fabsf(q[0] - s[0]) <= 90 && fabsf(q[2] - s[2]) <= 90) add(q);
 				}
 			// the level's terminal: somewhere you can walk to within its 2.5 m, with nothing solid in the way
 			snprintf(path, sizeof path, "%s/levels/%02d/level.txt", argv[1], level);
@@ -95,6 +95,18 @@ int main(int argc, char **argv) {
 				}
 				printf("%2d %s: terminal %s (%d places near, %d in sight, closest %.1f)\n", level, open ? "open " : "start",
 				       clear ? "ok" : "UNREACHED", near, clear, closest);
+			}
+			if (f) fclose(f);
+			// the boxes a script waits for (say.txt '@', 'c' and 'a'): can you stand in them?
+			snprintf(path, sizeof path, "%s/levels/%02d/say.txt", argv[1], level);
+			f = fopen(path, "r");
+			while (f && fgets(line, sizeof line, f)) {
+				float c[3], h[3];
+				if (!strchr("@ca", line[0]) || line[1] != ' ' || sscanf(line + 2, "%f %f %f %f %f %f", c, c + 1, c + 2, h, h + 1, h + 2) != 6) continue;
+				int in = 0;
+				for (int i = 0; i < n; i++)
+					in += fabsf(node[i][0] - c[0]) < h[0] + 0.4f && fabsf(node[i][2] - c[2]) < h[2] + 0.4f && fabsf(node[i][1] + 1 - c[1]) < h[1] + 1;
+				printf("%2d %s: box %c %.1f,%.1f,%.1f %s\n", level, open ? "open " : "start", line[0], c[0], c[1], c[2], in ? "ok" : "UNREACHED");
 			}
 			if (f) fclose(f);
 			int walk = 0, see = 0;

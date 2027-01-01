@@ -1,3 +1,11 @@
+# 1.1.0
+
+- 99DOG1 now follows the original's training tutorial: wait for the signal, walk, stand still. No enemies.
+- 22HACKER now follows the original: walk to the monitor, see the room through the security camera,
+  find the hacker's room and hit the figure there. The messages on the way are back.
+- Not matched: the figure stands where the original's sits, and the original's extra walls and
+  light changes in that room are not in.
+
 # 1.0.5
 
 - Shadows on walls, floors and doors lean blue, as the game's lightmaps do.

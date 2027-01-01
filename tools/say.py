@@ -49,3 +49,5 @@ for level in sorted(glob.glob('romfs/levels/*/level.txt')):
                 out.append('%s %s' % ({'Wait': 'g', 'WaitRealtime': 'r'}.get(call, 'n'), got.group(1)))
     open(level.replace('level.txt', 'say.txt'), 'w').write(''.join(l + '\n' for l in out))
     print(level.split('/')[2], name, sum(l[0] == 's' for l in out))
+
+import flows  # 99DOG1 and 22HACKER, which need more than words and waits

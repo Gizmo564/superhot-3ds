@@ -37,6 +37,8 @@ typedef struct { Chunk *chunks; u32 n; } Level;
 static Level level, shaded; // shaded: the same rooms cut finer, with darker corners
 static const Level *drawn = &level;
 static float spawn[4]; // eye x y z, yaw
+// 22HACKER: the room seen through its security camera, which zooms out as you move (HackerCameraObjectTransformer)
+static float seccam[5], camT, glitchT; // x y z yaw pitch
 
 static void die(const char *msg) {
 	consoleInit(GFX_BOTTOM, NULL);
@@ -490,6 +492,10 @@ static void load_stage(int which) {
 	if (world_ground(start, &ground)) start[1] = ground;
 	f = fopen(in_stage("level.txt"), "r");
 	if (!f) die("level.txt missing");
+	char text[128];
+	while (fgets(text, sizeof text, f))
+		sscanf(text, "camera %f %f %f %f %f", seccam, seccam + 1, seccam + 2, seccam + 3, seccam + 4);
+	rewind(f);
 	if (game_level(f, start, spawn[3], &give) && ndoors == 2) gate = (Gate){hinge[0][0], hinge[0][2], hinge[1][0], hinge[1][2]};
 	fclose(f);
 }
@@ -1031,7 +1037,7 @@ static void draw_eye(C3D_RenderTarget *target, float iod, float fovy, float tx, 
 		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_COLOR);
 		C3D_DrawArrays(GPU_TRIANGLES, ndyn - nclear, nclear);
 	}
-	if (game_taken() < 0) draw_hands(iod, fovy);
+	if (game_taken() < 0 && !say_camera) draw_hands(iod, fovy);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, &mvp);
 	C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
 	set_buffer(dyn);
@@ -1635,7 +1641,9 @@ int main(void) {
 			game_loadout(set.weapon == OWN_WEAPON ? give : set.weapon, set.layout, feet, yaw);
 			game_reset(set.foes);
 			replaying = -1, bye = -1, byeDone = false;
-			say_load(set.foes == FOES_LEVEL ? in_stage("say.txt") : "");
+			// these two are nothing but their script, whatever the enemy setting
+			say_load(set.foes == FOES_LEVEL || stage == 12 || stage == 19 ? in_stage("say.txt") : "");
+			camT = glitchT = 0;
 			hud_said(NULL);
 			word = NULL;
 			phase = -2;
@@ -1728,6 +1736,7 @@ int main(void) {
 				float side = abs(pad.dx) > dead ? pad.dx / 156.0f : 0, fwd = abs(pad.dy) > dead ? pad.dy / 156.0f : 0;
 				float len = hypotf(side, fwd);
 				if (len > 1) side /= len, fwd /= len;
+				if (say_block) side = fwd = len = 0, down &= ~(KEY_DUP | KEY_TOUCH), held &= ~KEY_TOUCH;
 				float sy = sinf(yaw), cy = cosf(yaw), ox = feet[0], oz = feet[2];
 				float speed = WALK_SPEED * (HAS(mods, MOD_FASTMOVE) ? 1.1f : 1);
 				float mx = -sy * fwd + cy * side, mz = -cy * fwd - sy * side;
@@ -1748,12 +1757,25 @@ int main(void) {
 					else if (haveGood && (offTime += dt) > 1.5f) memcpy(feet, good, sizeof feet), vy = 0, offTime = 0;
 				}
 				walked = mdt > 0 ? hypotf(feet[0] - ox, feet[2] - oz) / mdt : 0; // pushing on a wall does not count
+				say_player(feet, len > 0);
+				if (say_camera) camT += hypotf(feet[0] - ox, feet[2] - oz) * 0.05f + dt * 0.01f;
+				if (camT >= 1) say_camera_done();
 			}
 
 			age += dt;
 			if (crt <= 0 && stressT < 0) {
 				word = say_step(dt, dt * fmaxf(timeScale, game_shift()), game_standing());
 				if (say_new && *word) hud_said(word);
+				const char *track = say_music();
+				if (track) { if (!strcmp(track, "stop")) music_stop(); else music_start(track); }
+				if (say_glitch) glitchT = 0.3f, music_start("glitch");
+				if (say_end) { // the script moves on by itself
+					save_cleared(stage);
+					if (!settings_mods()) save_time(stage, game_time());
+					if (stage == 19) byeDone = true; // out by the tunnel
+					say_load("");
+					onward = true;
+				}
 			}
 			float cp = cosf(pitch), fw[3] = {-sinf(yaw) * cp, sinf(pitch), -cosf(yaw) * cp};
 			float head[3] = {feet[0], feet[1] + eye, feet[2]}, aim[3] = {-sinf(yaw), 0, -cosf(yaw)};
@@ -1802,6 +1824,7 @@ int main(void) {
 				}
 			}
 			if (game_hover()) use = take = toss = false; // nothing to do up here but jump
+			if (say_block || say_camera) use = take = toss = false;
 			if ((use || take) && game_secret(head, fw)) { // time stands still while you read
 				save_secret(stage);
 				if (story_secret(stage)) {
@@ -1839,6 +1862,17 @@ int main(void) {
 		cr[0] = cy; cr[1] = 0; cr[2] = -sy;
 		cu[0] = sy * sp; cu[1] = cp; cu[2] = cy * sp;
 		cf[0] = -sy * cp; cf[1] = sp; cf[2] = -cy * cp;
+		float view_fovy = fovy, view_ty = ty;
+		if (say_camera && at == PLAYING) {
+			float p = fminf(1, fmaxf(0.01f, camT)), a = powf(p, 4.5f), s = a / (a + powf(1 - p, 4.5f));
+			view_fovy = C3D_AngleFromDegrees(3.5f + 56.5f * s);
+			view_ty = tanf(view_fovy / 2);
+			memcpy(cam, seccam, sizeof cam);
+			sy = sinf(seccam[3]), cy = cosf(seccam[3]), sp = sinf(seccam[4]), cp = cosf(seccam[4]);
+			cr[0] = cy; cr[1] = 0; cr[2] = -sy;
+			cu[0] = sy * sp; cu[1] = cp; cu[2] = cy * sp;
+			cf[0] = -sy * cp; cf[1] = sp; cf[2] = -cy * cp;
+		}
 
 		play_sounds(cam, cr, replaying >= 0 ? 1 : fmaxf(timeScale, game_shift()), dt);
 
@@ -1861,7 +1895,7 @@ int main(void) {
 		set_view(set.aa && !lite && !(slider > 0 && noAA3d) ? VIEW_AA : set.hires && slider == 0 ? VIEW_WIDE : VIEW_PLAIN);
 		float fwd[3] = {cf[0], cf[1], cf[2]};
 		game_target(cam, fwd);
-		float unit = 2 * FOCUS * ty / 240;
+		float unit = 2 * FOCUS * view_ty / 240;
 		C3D_FrameRate(set.cap30 ? 30 : 60);
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 		ndyn = game_vertices(dyn, cam, &nclear);
@@ -1889,11 +1923,12 @@ int main(void) {
 			nover = ending_vertices(dyn + ndyn, unit);
 			if (replaying >= 0) { // the two words over the run, turn and turn about
 				if (!game_ending()) nover += say_vertices(dyn + ndyn + nover, (int)(replaying / 0.6f) & 1 ? "/HOT" : "\\SUPER", unit);
-			} else if (!nover) {
+			} else if (!nover && !say_camera) {
 				nover = crosshair(dyn + ndyn);
 				if (swap) nover += swap_mark(dyn + ndyn + nover);
 			}
 			if (word && !game_won()) nover += say_vertices(dyn + ndyn + nover, word, unit);
+			if (glitchT > 0) glitchT -= 1 / 60.0f, nover += bye_vertices(dyn + ndyn + nover, unit, 18, 1.0f);
 			if (set.vignette) nover += vignette(dyn + ndyn + nover, unit);
 			nover += screen_effects(dyn + ndyn + nover, unit);
 		}
@@ -1902,8 +1937,8 @@ int main(void) {
 		GSPGPU_FlushDataCache(flashV, FLASH_VERTS * sizeof(Vtx));
 		update_pieces();
 		sort_chunks();
-		draw_eye(left, viewMode == VIEW_WIDE ? 0 : -iod, fovy, tx, ty);
-		if (slider > 0 && right) draw_eye(right, iod, fovy, tx, ty);
+		draw_eye(left, viewMode == VIEW_WIDE ? 0 : -iod, view_fovy, view_ty * C3D_AspectRatioTop, view_ty);
+		if (slider > 0 && right) draw_eye(right, iod, view_fovy, view_ty * C3D_AspectRatioTop, view_ty);
 		C3D_FrameEnd(0);
 
 		if (stressT >= 0) {

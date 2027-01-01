@@ -166,6 +166,13 @@ if __name__ == '__main__':
             waiting.setdefault(len(seen), []).extend(cipher() + ['J 0'])
         elif attr.get('flowControl') == 'LevelFlowControlCage':
             waiting.setdefault(len(seen), []).extend(['J 1'])
+        elif attr.get('flowControl') in ('LevelFlowControlDog1', 'LevelFlowControlH4x0rR00m'):
+            name = ('TheyAreYourTools_C_2FlowControlVariantDog1' if attr['flowControl'].endswith('Dog1')
+                    else 'LevelTest77_HackerRoomFlowControlVariantH4x0rR00m')
+            key = re.search(r'ChatIntro\("([^"]+)"', open(CODE + name + '.cs', encoding='utf-8-sig').read()).group(1)
+            waiting.setdefault(len(seen), []).extend(['I INCOMING MESSAGE', 'C', 'T ' + said('"%s".T()' % key)])
+            if where not in seen:
+                seen.append(where)
         elif attr.get('flowControl') in ('LevelFlowControlDog2', 'LevelFlowControlDog3'):
             waiting.setdefault(len(seen), []).extend(revisit('TheyAreYourTools_C_2FlowControlVariant' + attr['flowControl'][-4:]))
         elif os.path.isdir('../build/levels/' + re.sub(r'\W+', '_', where)) and where not in seen:

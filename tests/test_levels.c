@@ -97,7 +97,8 @@ int main(int argc, char **argv) {
 		for (int s = 0; s < 60; s++) game_update(1.0f / 60, 1.0f / 60, away, 1.6f, ahead);
 		CHECK(!game_enemies_left(), "%d enemies never came", game_enemies_left());
 		CHECK(most <= MAX_ENEMIES, "%d at once", most);
-		if (level != 29) { // the last scene has no pyramid: the head shot ends the game (test_ending)
+		// 99DOG1 and 22HACKER end by their scripts (test_flows); the last scene by the head shot (test_ending)
+		if (level != 29 && level != 12 && level != 19) {
 			CHECK(game_ending() >= 0 && game_prize(), "no pyramid");
 			const float *prize = game_prize();
 			float feet[3] = {prize[0], prize[1] - 1.1f, prize[2]};

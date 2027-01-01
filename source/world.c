@@ -290,6 +290,7 @@ static float level_spread[MAX_SPAWNS]; // Enemy spread: 1 is the prefab's
 enum { AI_OFFENSIVE, AI_BRAWLER, AI_DEFENSIVE, AI_CAMPER, AI_CAMPER_BRAWLER, AI_CAMPER_OFFENSIVE, AI_IDLE };
 enum { AI_NO_PICKUP = 1, AI_STAND_SHOOT = 2 };
 #define MAX_CAMPS 32
+static bool quiet;
 static int level_ai[MAX_SPAWNS], level_flags[MAX_SPAWNS], ncamps, camp_of[MAX_SPAWNS];
 static float camp[MAX_CAMPS][3];
 static float level_pace[MAX_SPAWNS]; // how fast each handles his weapon (the Faithful build uses it)
@@ -684,7 +685,7 @@ static void hit_him(Enemy *e, const float *eye, const float *fw) {
 	float at[3] = {e->p[0], e->p[1] + 1.35f, e->p[2]}, push[3] = {fw[0], 0, fw[2]};
 	emit(k == IT_KATANA ? SND_CUT : SND_THUD, at);
 	// SoftPunch: four hits to stun him out instead of two more
-	if (sharp(k) || (k == IT_FIST && (MOD(KILPUNCH) || ++e->hurt >= (MOD(SOFTPUNCH) ? 5 : 3)))) shatter(e, push, at);
+	if (sharp(k) || (k == IT_FIST && (quiet || MOD(KILPUNCH) || ++e->hurt >= (MOD(SOFTPUNCH) ? 5 : 3)))) shatter(e, push, at);
 	else stagger(e, 2.0f, eye); // StunTime
 }
 
@@ -804,7 +805,7 @@ static void update_items(float whole, const float *feet) {
 				Enemy *e = &enemy[j];
 				if (!e->alive || !e->present || it->p[1] < e->p[1] || it->p[1] > e->p[1] + 1.9f || hypotf(it->p[0] - e->p[0], it->p[2] - e->p[2]) > 0.4f) continue;
 				emit(SND_THUD, it->p);
-				if (sharp(it->kind) || MOD(KILTHROW) || (e->stun > 0 && e->hurt >= 2)) shatter(e, it->v, it->p);
+				if (quiet || sharp(it->kind) || MOD(KILTHROW) || (e->stun > 0 && e->hurt >= 2)) shatter(e, it->v, it->p);
 				else { e->hurt += e->stun > 0 || !e->hurt; stagger(e, 2.0f, feet); }
 				if (breakable(it->kind)) smash(it);
 				else { it->v[0] *= -0.12f; it->v[2] *= -0.12f; it->v[1] = 1.5f; it->thrown = false; }
@@ -915,7 +916,7 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 	ncamps = 0;
 	ride = -1;
 	drive_span = 0; car_lo[0] = car_hi[0] = car_yaw = 0;
-	headshot = false; nag = NULL;
+	headshot = quiet = false; nag = NULL;
 	level_nitems = 0;
 	secret.here = secret.used = false;
 	*give = IT_FIST;
@@ -956,6 +957,7 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 				if (sscanf(line + 6, "%d %d", &pane, &leaf) == 2 && pane >= 0 && pane < MAX_PANES) pane_door[pane] = leaf + 1;
 			}
 			else if (!strncmp(line, "headshot", 8)) headshot = true;
+			else if (!strncmp(line, "quiet", 5)) quiet = true; // nobody fights and there is no pyramid
 			else if (!strncmp(line, "nohead ", 7)) snprintf(nohead, sizeof nohead, "%.*s", (int)strcspn(line + 7, "\r\n"), line + 7);
 			else if (!strncmp(line, "nothrow ", 8)) snprintf(nothrow, sizeof nothrow, "%.*s", (int)strcspn(line + 8, "\r\n"), line + 8);
 			else if (!strncmp(line, "gated", 5)) later = true; // doors that open with the second wave
@@ -1044,7 +1046,7 @@ void game_reset(int foes) {
 	}
 	if (mode == FOES_OFF) return;
 	for (int i = 0; i < nspawn; i++) spawn_enemy(i);
-	if (!nspawn) { // a level with nobody in it: the pyramid is just ahead
+	if (!nspawn && !quiet) { // a level with nobody in it: the pyramid is just ahead
 		ending = 0;
 		prize[0] = level_start[0] - sinf(level_yaw) * 1.5f; prize[1] = level_start[1] + 1.1f; prize[2] = level_start[2] - cosf(level_yaw) * 1.5f;
 	}
@@ -1291,7 +1293,7 @@ static void shatter(Enemy *e, const float *bv, const float *at) {
 	kills++;
 	emit(SND_SHATTER, at);
 	emit(SND_CRUSH, at);
-	if (!finale && !again && !game_enemies_left() && !hit && ending < 0) {
+	if (!quiet && !finale && !again && !game_enemies_left() && !hit && ending < 0) {
 		ending = 0;
 		if (headshot) taken = 0; // no pyramid: the game is over
 		immortal = true; // you have won: a bullet still in the air cannot take that back
@@ -1667,7 +1669,7 @@ bool game_swap_ready(void) {
 	if (hit || swap_wait > 0) return false;
 	if (headshot) return false;
 	if (finale) return fstage < LAST_STAGE && !(fstage == 0 && !ftriggered); // the only way through it
-	return swap_rule == 1;
+	return swap_rule == 1 && !quiet;
 }
 
 // PlayerActions.Possess: you stand where he stood and look as he looked; the body you leave breaks.
@@ -1957,7 +1959,7 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 	nav_toward(feet);
 	for (int i = 0; i < nspawn; i++) standing |= enemy[i].alive && enemy[i].present;
 	if (turn_now + 1 < turns && mode != FOES_OFF && !standing) bring_next_turn(); // only once the last lot are all down
-	else if (again && !finale && !standing && nspawn && mode != FOES_OFF && !hit) { // endless: from the top
+	else if (again && !quiet && !finale && !standing && nspawn && mode != FOES_OFF && !hit) { // endless: from the top
 		for (int i = 0; i < nspawn; i++) spawn_enemy(i), enemy[i].present = false;
 		turn_now = -1;
 		bring_next_turn();
@@ -1972,7 +1974,7 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 		e->appear = fminf(1, e->appear + rdt); // the glass wipe runs in real time, as in the game
 		float was = e->yaw;
 		float pace = CHEAT(SLOWFOES) ? 0.5f : CHEAT(FASTFOES) ? 1.5f : 1;
-		if (!hit && !headshot) { think(e, i, dt * pace, feet, eye, look); turn(e, was, dt * pace); } // the hacker just sits
+		if (!hit && !headshot && !quiet) { think(e, i, dt * pace, feet, eye, look); turn(e, was, dt * pace); } // the hacker just sits
 	}
 	if (MOD(ONEBULL) && is_gun(me.held) && me.ammo > 1) me.ammo = 1;
 	ride_time += dt;

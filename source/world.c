@@ -230,10 +230,28 @@ void world_move(float feet[3], float dx, float dz) {
 void world_fall(float feet[3], float *vy, float dt) {
 	float ground;
 	if (!world_ground(feet, &ground)) { *vy = 0; return; }
+	if (*vy > 0) { // on the way up from a jump: stop at a ceiling
+		float o[3] = {feet[0], feet[1] + 1.7f, feet[2]}, up[3] = {0, 1, 0}, rise = *vy * dt;
+		if (world_ray(o, up, rise + 0.1f, 0) < rise + 0.1f) { *vy = 0; return; }
+		feet[1] += rise;
+		*vy -= GRAVITY * dt;
+		return;
+	}
 	if (ground >= feet[1] - 0.05f) { feet[1] = ground; *vy = 0; return; }
-	*vy -= 9.8f * dt;
+	*vy -= GRAVITY * dt;
 	feet[1] += *vy * dt;
 	if (feet[1] < ground) { feet[1] = ground; *vy = 0; }
+}
+
+bool world_grounded(const float feet[3]) {
+	float ground;
+	return world_ground(feet, &ground) && feet[1] - ground < 0.06f;
+}
+
+// for auto-hop: something low is in the way (dx, dz is a unit direction) and there is room over it
+bool world_hoppable(const float feet[3], float dx, float dz) {
+	float low[3] = {feet[0], feet[1] + 0.6f, feet[2]}, high[3] = {feet[0], feet[1] + 1.7f, feet[2]}, d[3] = {dx, 0, dz};
+	return world_ray(low, d, 0.7f, 0) < 0.7f && world_ray(high, d, 1.2f, 0) >= 1.2f;
 }
 
 // time crawls when you are still and runs at full speed when you walk or turn quickly

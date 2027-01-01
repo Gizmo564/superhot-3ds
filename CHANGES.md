@@ -1,3 +1,10 @@
+# 0.17.0
+
+- You can jump: 5.75 force and the level's heavy gravity from the game, with its slow motion while you hold the button in the air.
+- Settings, INPUT, Jump: D-PAD UP (default), B (while the gyro looks; otherwise the bottom screen), TOUCH or AUTO-HOP.
+- All falls now use the game's gravity (they were much floatier).
+- The .cia uses the Licensed HOME Menu splash.
+
 # 0.16.0
 
 - Bullets can be shot out of the air, thrown things intercept them, and the katana cuts them and flying items.

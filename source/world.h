@@ -6,6 +6,11 @@
 
 #define PLAYER_EYE_DEFAULT 1.6f
 #define WALK_SPEED 4.0f
+// PlayerController: jumpForce 5.75, gravityModifier 5; take-off is 0.4 of their product
+#define GRAVITY (9.81f * 5)
+#define JUMP_SPEED (5.75f * 5 * 0.4f)
+#define SLOMO_AFTER 0.12f // noSlomoJumpTime
+#define SLOMO_SCALE 0.15f // forcedTimescaleOnSlomoJump
 #define MAX_ENEMIES 8    // at once: a level with more sends them in turns
 #define MAX_SPAWNS 24
 #define MAX_PANES 96
@@ -85,6 +90,8 @@ bool game_pane_broken(int k);
 bool world_ground(const float feet[3], float *y);
 void world_move(float feet[3], float dx, float dz);
 void world_fall(float feet[3], float *vy, float dt);
+bool world_grounded(const float feet[3]);
+bool world_hoppable(const float feet[3], float dx, float dz);
 
 float time_scale_target(float walk_speed, float turn_dps);
 

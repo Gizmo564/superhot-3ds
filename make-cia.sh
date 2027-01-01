@@ -18,6 +18,6 @@ ls -l "$o"
 }
 # 0.6.5's animated banner crashed HOME Menu (stale bone lookup table). Refuse to pack a banner with one.
 python3 tools/check_cgfx.py cia/banner.cgfx | tee /dev/stderr | grep -q "wrong: 0$" || exit 1
-# only the Homebrew logo: a custom logo fails its signature check and crashes HOME Menu, and Logo: None
-# stops the title from starting.
+# the HOME Menu logo is set in cia/app.rsf (Licensed). A custom logo fails its signature check and crashes
+# HOME Menu, and Logo: None stops the title from starting.
 pack cia/banner-animated.bnr "$OUT"

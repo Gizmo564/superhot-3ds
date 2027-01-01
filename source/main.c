@@ -23,7 +23,7 @@
 #include "crt.h"
 #include "ui.h"
 
-#define VERSION "0.16.0"
+#define VERSION "0.17.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -1249,6 +1249,7 @@ int main(void) {
 
 	float eye = PLAYER_EYE_DEFAULT, start[3] = {0, 0, 0};
 	float feet[3], vy = 0, yaw = 0, pitch = 0, timeScale = MIN_TIME;
+	float air = -1; // real seconds since you jumped, below zero otherwise
 	bool trigger = false; // the attack button went down to attack, and is still down
 	const char *word = NULL; // what the level is saying just now
 	int phase = -2;          // of the last level
@@ -1372,7 +1373,7 @@ int main(void) {
 			}
 			drawn = set.corners ? &shaded : &level;
 			memcpy(feet, start, sizeof feet);
-			yaw = spawn[3]; pitch = 0; vy = 0; trigger = false; timeScale = MIN_TIME; age = 0; pendL = pendR = 0;
+			yaw = spawn[3]; pitch = 0; vy = 0; air = -1; trigger = false; timeScale = MIN_TIME; age = 0; pendL = pendR = 0;
 			game_loadout(set.weapon == OWN_WEAPON ? give : set.weapon, set.layout, feet, yaw);
 			game_reset(set.foes);
 			replaying = -1, bye = -1, byeDone = false;
@@ -1455,11 +1456,12 @@ int main(void) {
 			if (held & KEY_Y) yaw += 1.5f * look_speed * dt;
 			if (held & KEY_A) yaw -= 1.5f * look_speed * dt;
 			if (held & KEY_X) pitch += 1.5f * look_speed * dt;
-			if (held & KEY_B) pitch -= 1.5f * look_speed * dt;
+			if ((held & KEY_B) && !(set.jump == 1 && set.gyro)) pitch -= 1.5f * look_speed * dt;
 			if (pitch > 1.5f) pitch = 1.5f;
 			if (pitch < -1.5f) pitch = -1.5f;
 
 			float walked = 0;
+			bool slomo = false; // jump held in the air
 			if (!game_player_hit() && !game_hover()) {
 				circlePosition pad;
 				hidCircleRead(&pad);
@@ -1469,9 +1471,19 @@ int main(void) {
 				if (len > 1) side /= len, fwd /= len;
 				float sy = sinf(yaw), cy = cosf(yaw), ox = feet[0], oz = feet[2];
 				float speed = WALK_SPEED * (HAS(mods, MOD_FASTMOVE) ? 1.1f : 1);
-				world_move(feet, (-sy * fwd + cy * side) * speed * dt, (-cy * fwd - sy * side) * speed * dt);
-				world_fall(feet, &vy, dt);
-				walked = dt > 0 ? hypotf(feet[0] - ox, feet[2] - oz) / dt : 0; // pushing on a wall does not count
+				float mx = -sy * fwd + cy * side, mz = -cy * fwd - sy * side;
+				// B jumps only while the gyro does the looking; without it the bottom screen stands in
+				u32 JUMP = set.jump == 0 ? KEY_DUP : set.jump == 1 && set.gyro ? KEY_B : set.jump == 3 ? 0 : KEY_TOUCH;
+				bool grounded = vy <= 0 && world_grounded(feet);
+				if (grounded) air = -1;
+				bool hop = set.jump == 3 && len > 0.5f && world_hoppable(feet, mx / hypotf(mx, mz), mz / hypotf(mx, mz));
+				if (grounded && ((down & JUMP) || hop)) vy = JUMP_SPEED, air = 0;
+				if (air >= 0) air += dt, speed *= 1.5f; // jumpSpeedupMultiplier
+				slomo = air > SLOMO_AFTER && (held & JUMP);
+				float mdt = slomo ? dt * SLOMO_SCALE : dt;
+				world_move(feet, mx * speed * mdt, mz * speed * mdt);
+				world_fall(feet, &vy, mdt);
+				walked = mdt > 0 ? hypotf(feet[0] - ox, feet[2] - oz) / mdt : 0; // pushing on a wall does not count
 			}
 
 			age += dt;
@@ -1536,6 +1548,8 @@ int main(void) {
 			if (HAS(mods, MOD_TIMEZERO) && target <= MIN_TIME) target = 0;
 			if (HAS(mods, MOD_FASTTIME)) target = fmaxf(target, 0.03f); // TimeControl's higher floor
 			if (HAS(mods, CHEAT_PAUSE)) target = 0.05f; // PlayablePause
+			if (air >= 0) target = fmaxf(target, 0.75f); // the jump's own time shifter
+			if (slomo) target = timeScale = SLOMO_SCALE;
 			timeScale += (target - timeScale) * fminf(1, dt * 12);
 			float now = game_hover() ? 0 : fmaxf(timeScale, game_shift());
 			game_hands(dt * now, head, fw);

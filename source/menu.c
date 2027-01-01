@@ -92,6 +92,7 @@ static bool enter_code(void) {
 static const char *const SPEED[] = {"50%", "75%", "100%", "125%", "150%", "200%"};
 static const char *const DEAD[] = {"small", "normal", "large"};
 static const char *const HANDS[] = {"R takes", "L takes"};
+static const char *const JUMPS[] = {"D-PAD UP", "B", "TOUCH", "AUTO-HOP"};
 static const char *const CROSS[] = {"CROSS", "DOT", "OFF"};
 static const char *const TINT[] = {"none", "warm", "cool", "green", "amber"};
 
@@ -111,6 +112,7 @@ static const Row input_rows[] = {
 	{"Look speed", &set.look, 6, SPEED, 0, "Gyro and Y A X B"},
 	{"Circle Pad dead zone", &set.pad, 3, DEAD, 0, NULL},
 	{"Trigger", &set.lefty, 2, HANDS, 0, "The other trigger throws"},
+	{"Jump", &set.jump, 4, JUMPS, 0, NULL},
 	RUN("Restart level", DO_RESTART),
 	RUN("Quit to piOS", DO_MENU),
 };

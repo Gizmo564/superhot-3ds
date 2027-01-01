@@ -24,6 +24,7 @@ typedef struct {
 	int mute_words;                     // no sound with the words
 	int no_replay;                      // added in 0.13.0
 	int chal, mod[MOD_COUNT];           // added in 0.16.0: challenge, and modifiers switched on by hand
+	int jump;   // added in 0.17.0: 0 D-pad up, 1 B, 2 bottom screen, 3 auto-hop
 } Settings;
 extern Settings set;
 

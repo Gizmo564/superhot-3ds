@@ -1,3 +1,8 @@
+# 1.0.5
+
+- Shadows on walls, floors and doors lean blue, as the game's lightmaps do.
+- The body you leave in a swap now shatters, and counts as a kill.
+
 # 1.0.4
 
 - 27OFFICE was running the endless mode's script. It now runs the story's, so its words appear. The enemies are the

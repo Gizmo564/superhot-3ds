@@ -58,6 +58,19 @@ static void read_chunk(Chunk *c, FILE *f) {
 	GSPGPU_FlushDataCache(c->i, ibytes);
 }
 
+// the game's lightmaps turn blue in the dark (about 3 : 4 : 4 red, green, blue); ours were baked grey
+static void cool_shadows(Chunk *c) {
+	Vtx *v = c->v;
+	for (u32 n = 0; n < c->nv; n++) {
+		int dark = 250 - v[n].r; // 5 on a face in full light, about 150 in a deep corner
+		if (dark <= 0) continue;
+		if (dark > 150) dark = 150;
+		v[n].r -= v[n].r * dark / 600;  // up to a quarter less red
+		v[n].g -= v[n].g * dark / 1900; // and a little less green
+	}
+	GSPGPU_FlushDataCache(v, c->nv * sizeof *v);
+}
+
 static void load_level(Level *l, const char *path) {
 	FILE *f = fopen(path, "rb");
 	char magic[4];
@@ -67,6 +80,7 @@ static void load_level(Level *l, const char *path) {
 	l->chunks = calloc(l->n, sizeof(Chunk));
 	for (u32 n = 0; n < l->n; n++) {
 		read_chunk(&l->chunks[n], f);
+		cool_shadows(&l->chunks[n]);
 	}
 	fclose(f);
 }
@@ -453,7 +467,10 @@ static void load_stage(int which) {
 
 	FILE *f = fopen(in_stage("doors.bin"), "rb");
 	if (!f) die("doors.bin missing");
-	for (ndoors = 0; ndoors < MAX_DOORS && fread(hinge[ndoors], 4, 4, f) == 4; ndoors++) read_chunk(&door[ndoors], f);
+	for (ndoors = 0; ndoors < MAX_DOORS && fread(hinge[ndoors], 4, 4, f) == 4; ndoors++) {
+		read_chunk(&door[ndoors], f);
+		cool_shadows(&door[ndoors]);
+	}
 	fclose(f);
 	memset(slide, 0, sizeof slide);
 	f = fopen(in_stage("slide.bin"), "rb");

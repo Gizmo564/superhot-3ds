@@ -66,7 +66,37 @@ int main(int argc, char **argv) {
 					if (p[1] < s[1] - 14 || fabsf(p[0] - s[0]) > 60 || fabsf(p[2] - s[2]) > 60) continue;
 					if (p[1] < low) low = p[1];
 					add(p);
+					// and with a running jump
+					float q[3] = {node[i][0], node[i][1], node[i][2]}, up = JUMP_SPEED;
+					if (!world_grounded(q)) continue;
+					for (int k = 0; k < 120 && (k < 2 || !world_grounded(q)); k++) {
+						world_move(q, cosf(a) * WALK_SPEED / 60, sinf(a) * WALK_SPEED / 60);
+						world_fall(q, &up, 1.0f / 60);
+					}
+					if (world_grounded(q) && q[1] > s[1] - 14 && fabsf(q[0] - s[0]) <= 60 && fabsf(q[2] - s[2]) <= 60) add(q);
 				}
+			// the level's terminal: somewhere you can walk to within its 2.5 m, with nothing solid in the way
+			snprintf(path, sizeof path, "%s/levels/%02d/level.txt", argv[1], level);
+			f = fopen(path, "r");
+			char line[160];
+			float t[3];
+			while (f && fgets(line, sizeof line, f)) {
+				if (sscanf(line, "secret %f %f %f", t, t + 1, t + 2) != 3) continue;
+				int near = 0, clear = 0;
+				float closest = 1e9f;
+				for (int i = 0; i < n; i++) {
+					float eye[3] = {node[i][0], node[i][1] + 1.6f, node[i][2]}, v[3] = {t[0] - eye[0], t[1] + 0.9f - eye[1], t[2] - eye[2]};
+					float flat = hypotf(v[0], v[2]), len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+					if (flat + fabsf(node[i][1] - t[1]) < closest) closest = flat + fabsf(node[i][1] - t[1]);
+					if (flat > 2.5f) continue; // the game asks no more than this
+					near++;
+					for (int k = 0; k < 3; k++) v[k] /= len;
+					if (world_ray(eye, v, len, 0) >= len - 0.7f) clear++;
+				}
+				printf("%2d %s: terminal %s (%d places near, %d in sight, closest %.1f)\n", level, open ? "open " : "start",
+				       clear ? "ok" : "UNREACHED", near, clear, closest);
+			}
+			if (f) fclose(f);
 			int walk = 0, see = 0;
 			char lost[2048] = "";
 			for (uint32_t e = 0; e < ns; e++) {

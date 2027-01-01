@@ -1670,8 +1670,8 @@ bool game_swap_ready(void) {
 	return swap_rule == 1;
 }
 
-// PlayerActions.Possess: you stand where he stood and look as he looked; he is left where you were, without
-// his weapon. TeleportPower.cooldownTime is 3 seconds.
+// PlayerActions.Possess: you stand where he stood and look as he looked; the body you leave breaks.
+// TeleportPower.cooldownTime is 3 seconds.
 bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw) {
 	if (!game_swap_ready()) return false;
 	if (finale && jump_core(eye, fw)) return true;
@@ -1683,10 +1683,8 @@ bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw)
 	*yaw = e->yaw;
 	memcpy(e->p, mine, 12);
 	e->yaw = my_yaw; e->vy = 0; e->floating = false;
-	float toward[3] = {feet[0] - mine[0], 0, feet[2] - mine[2]};
-	disarm(e, toward);
-	e->stun = e->stun_len = 1.0f;
-	flinch(e);
+	float away[3] = {mine[0] - feet[0], 0, mine[2] - feet[2]}, chest[3] = {mine[0], mine[1] + 1.1f, mine[2]};
+	shatter(e, away, chest); // the body left behind breaks, and counts
 	swap_wait = 3;
 	emit(SND_PICKUP, feet);
 	return true;

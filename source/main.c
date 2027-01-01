@@ -23,7 +23,7 @@
 #include "crt.h"
 #include "ui.h"
 
-#define VERSION "0.14.0"
+#define VERSION "0.15.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -114,6 +114,7 @@ static int ndoors;
 enum { IN_WORLD, IN_HAND, IN_VIEW };
 static struct { Vtx *v; u32 n; } itemMesh[IT_COUNT][3];
 static float muzzleAt[IT_COUNT][3]; // the far end of the thing in your hand
+static struct { Vtx *v; u32 n; float mid[3], size; } prop[MAX_PROPS]; // throwables and terminals
 #define FIST_VERTS 822              // the right fist; the left one follows it
 
 static void *block(FILE *f, size_t bytes) {
@@ -245,14 +246,28 @@ static void load_enemies(void) {
 	f = fopen("romfs:/items.bin", "rb");
 	char tag[4];
 	u32 kinds;
-	if (!f || fread(tag, 1, 4, f) != 4 || memcmp(tag, "ITM1", 4) || fread(&kinds, 4, 1, f) != 1 || kinds != IT_COUNT) die("items.bin missing");
-	for (int k = 0; k < IT_COUNT; k++)
+	if (!f || fread(tag, 1, 4, f) != 4 || memcmp(tag, "ITM1", 4) || fread(&kinds, 4, 1, f) != 1 || kinds != IT_PROP) die("items.bin missing");
+	for (int k = 0; k < IT_PROP; k++)
 		for (int w = 0; w < 3; w++) {
 			if (fread(&itemMesh[k][w].n, 4, 1, f) != 1) die("items.bin missing");
 			itemMesh[k][w].v = block(f, itemMesh[k][w].n * sizeof(Vtx));
 		}
 	fclose(f);
-	for (int k = 0; k < IT_COUNT; k++) {
+
+	f = fopen("romfs:/props.bin", "rb");
+	if (!f || fread(tag, 1, 4, f) != 4 || memcmp(tag, "PRP1", 4) || fread(&kinds, 4, 1, f) != 1 || kinds > MAX_PROPS) die("props.bin missing");
+	for (u32 k = 0; k < kinds; k++) {
+		if (fread(&prop[k].n, 4, 1, f) != 1) die("props.bin missing");
+		prop[k].v = block(f, prop[k].n * sizeof(Vtx));
+		float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+		for (u32 i = 0; i < prop[k].n; i++) {
+			const float *p = &prop[k].v[i].x;
+			for (int a = 0; a < 3; a++) lo[a] = fminf(lo[a], p[a]), hi[a] = fmaxf(hi[a], p[a]);
+		}
+		for (int a = 0; a < 3; a++) prop[k].mid[a] = (lo[a] + hi[a]) / 2, prop[k].size = fmaxf(prop[k].size, hi[a] - lo[a]);
+	}
+	fclose(f);
+	for (int k = 0; k < IT_PROP; k++) {
 		const Vtx *v = itemMesh[k][IN_VIEW].v;
 		float far = 0;
 		int n = 0;
@@ -612,9 +627,11 @@ static void draw_items(const C3D_Mtx *mvp, float tx, float ty) {
 		Mtx_Multiply(&all, mvp, &m);
 		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, &all);
 		int w = list[i].held ? IN_HAND : IN_WORLD;
-		set_buffer(itemMesh[list[i].kind][w].v);
-		C3D_DrawArrays(GPU_TRIANGLES, 0, itemMesh[list[i].kind][w].n);
-		tris += itemMesh[list[i].kind][w].n / 3;
+		bool is_prop = list[i].kind == IT_PROP;
+		u32 count = is_prop ? prop[list[i].model].n : itemMesh[list[i].kind][w].n;
+		set_buffer(is_prop ? prop[list[i].model].v : itemMesh[list[i].kind][w].v);
+		C3D_DrawArrays(GPU_TRIANGLES, 0, count);
+		tris += count / 3;
 	}
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, mvp);
 }
@@ -645,6 +662,19 @@ static void draw_hands(float iod, float fovy) {
 		C3D_DrawArrays(GPU_TRIANGLES, 0, nflash);
 		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
 	}
+	if (me->held == IT_PROP) { // the thing itself, held up in the lower right corner
+		float at = 1.2f, f = 120 / tanf(C3D_AngleFromDegrees(30)), k = 0.42f / fmaxf(prop[me->model].size, 0.12f);
+		const float *c = prop[me->model].mid;
+		turn_about(&move, 0, 0, 0, 0, 0, 150 * at / f - c[0] * k, -75 * at / f - c[1] * k - 0.4f * me->raise, -at - c[2] * k);
+		for (int r = 0; r < 3; r++) move.r[r] = FVec4_New(r == 0 ? k : 0, r == 1 ? k : 0, r == 2 ? k : 0, move.r[r].w);
+		Mtx_Multiply(&all, &own, &move);
+		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, &all);
+		set_buffer(prop[me->model].v);
+		C3D_DrawArrays(GPU_TRIANGLES, 0, prop[me->model].n);
+		C3D_DepthMap(true, -1.0f, 0.0f);
+		return;
+	}
+	int posed = me->held == IT_CLUB || me->held == IT_PIPE ? IT_BAT : me->held; // club and pipe swing as the bat does
 	set_buffer(itemMesh[me->held][IN_VIEW].v);
 	float sw = me->swing < 0 ? 0 : me->swing, drop = -0.4f * me->raise; // taking a thing brings it up from below
 	if (me->held == IT_FIST) {
@@ -666,7 +696,7 @@ static void draw_hands(float iod, float fovy) {
 		else if (me->held == IT_SHOTGUN) USE(anim_shotgun);
 		else if (me->held == IT_RIFLE) USE(anim_rifle);
 		else if (me->held == IT_KATANA) USE(anim_katana);
-		else if (me->held == IT_BAT) USE(anim_bat);
+		else if (posed == IT_BAT) USE(anim_bat);
 		if (table && me->anim >= 0) { // the game's own tween, a sample every 1/ANIM_RATE of a game second
 			int i = me->anim * ANIM_RATE;
 			const float *r = table[i < len ? i : len - 1];
@@ -1111,7 +1141,7 @@ int main(void) {
 	bool trigger = false; // the attack button went down to attack, and is still down
 	const char *word = NULL; // what the level is saying just now
 	enum { AT_MENU, PLAYING, PAUSED, STORY } at = AT_MENU;
-	bool restart = true, quit = false, redraw = true, onward = false;
+	bool restart = true, quit = false, redraw = true, onward = false, atTerminal = false; // reading a secret
 	float replaying = -1; // seconds into the replay of the run just finished
 	float age = 0, pendL = 0, pendR = 0, fpsShown = 60;
 	int frame = 0;
@@ -1142,7 +1172,7 @@ int main(void) {
 			gspWaitForVBlank();
 			if (r == STORY_ON) continue;
 			if (r == STORY_MENU) { at = AT_MENU; main_open(); continue; }
-			at = PLAYING, restart = true, redraw = true, down = 0;
+			at = PLAYING, restart = !atTerminal, redraw = true, down = 0, atTerminal = trigger = false;
 		}
 
 		if (at == AT_MENU) {
@@ -1223,7 +1253,7 @@ int main(void) {
 			drawn = set.corners ? &shaded : &level;
 			memcpy(feet, start, sizeof feet);
 			yaw = spawn[3]; pitch = 0; vy = 0; trigger = false; timeScale = MIN_TIME; age = 0; pendL = pendR = 0;
-			game_loadout(set.weapon == IT_COUNT ? give : set.weapon, set.layout, feet, yaw);
+			game_loadout(set.weapon == OWN_WEAPON ? give : set.weapon, set.layout, feet, yaw);
 			game_reset(set.foes);
 			replaying = -1;
 			say_load(set.foes == FOES_LEVEL ? in_stage("say.txt") : "");
@@ -1338,6 +1368,14 @@ int main(void) {
 					bool gunless = me->held == IT_FIST || ((me->held == IT_PISTOL || me->held == IT_SHOTGUN || me->held == IT_RIFLE) && me->ammo <= 0);
 					if (game_target(head, fw) >= 0 && (gunless || me->aimed)) take = true;
 					else use = true;
+				}
+			}
+			if ((use || take) && game_secret(head, fw)) { // time stands still while you read
+				save_secret(stage);
+				if (story_secret(stage)) {
+					if (viewMode >= 0) { drop_targets(); gfxSetWide(false); gfxSet3D(false); gspWaitForVBlank(); }
+					at = STORY, atTerminal = true;
+					continue;
 				}
 			}
 			if ((use || take) && game_grab(feet, aim)) use = take = false;

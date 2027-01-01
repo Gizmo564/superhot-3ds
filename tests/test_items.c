@@ -161,7 +161,7 @@ int main(int argc, char **argv) {
 	// every kind can be laid out, taken, thrown; bottles break
 	game_loadout(IT_FIST, true, feet, 0);
 	game_reset(FOES_OFF);
-	for (int k = IT_PISTOL; k < IT_COUNT; k++) CHECK(game_item_count(k) >= 1, "kind %d is laid out (%d)", k, game_item_count(k));
+	for (int k = IT_PISTOL; k <= IT_VASE; k++) CHECK(game_item_count(k) >= 1, "kind %d is laid out (%d)", k, game_item_count(k));
 	game_loadout(IT_BOTTLE, false, feet, 0);
 	game_reset(FOES_OFF);
 	game_throw(head_, level_);
@@ -172,7 +172,7 @@ int main(int argc, char **argv) {
 
 	// against an enemy: put one in front and try each thing
 	const char *names[] = {"fist", "pistol", "shotgun", "rifle", "katana", "bat", "bottle", "vase"};
-	for (int k = 0; k < IT_COUNT; k++) {
+	for (int k = 0; k <= IT_VASE; k++) {
 		game_loadout(k, false, feet, 0);
 		game_reset(FOES_PISTOLS);
 		game_enemy(0, &po, e, &eyaw, &ap);

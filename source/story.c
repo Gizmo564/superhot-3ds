@@ -125,9 +125,7 @@ static void next(void) {
 	}
 }
 
-bool story_open(int before) {
-	char path[48];
-	snprintf(path, sizeof path, "romfs:/story/%02d.txt", before);
+static bool play(const char *path) {
 	free(script);
 	script = load(path);
 	if (!script) return false;
@@ -139,6 +137,14 @@ bool story_open(int before) {
 	next();
 	return true;
 }
+
+static bool scene(const char *folder, int level) {
+	char path[48];
+	snprintf(path, sizeof path, "romfs:/%s/%02d.txt", folder, level);
+	return play(path);
+}
+bool story_open(int before) { return scene("story", before); }
+bool story_secret(int level) { return scene("secret", level); }
 
 // ---- drawing: the top screen is 50 by 15 ----
 

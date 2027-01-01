@@ -15,7 +15,7 @@ typedef struct { float x, y, z; uint8_t r, g, b, a; } Vtx;
 typedef struct { int16_t x, y, z, w; int8_t nx, ny, nz, nw; } PoseVtx; // millimetres, normal * 127
 typedef struct { uint32_t start, count; } Range;
 typedef struct { uint32_t first, n; float length; } Clip;
-enum { CLIP_IDLE, CLIP_WALK, CLIP_RUN, CLIP_AIM, CLIP_SHOOT, CLIP_PUNCH, CLIP_COUNT };
+enum { CLIP_IDLE, CLIP_WALK, CLIP_RUN, CLIP_AIM, CLIP_SHOOT, CLIP_PUNCH, CLIP_WALK_AIM, CLIP_RUN_AIM, CLIP_COUNT };
 typedef struct {
 	uint32_t nv, nshards, nframes;
 	const Range *shard;
@@ -42,13 +42,14 @@ typedef struct { int kind; float pos[3]; } SoundEvent; // what happened and wher
 #define MAX_BURSTS 5
 
 // things you and the enemies can hold
-enum { IT_FIST, IT_PISTOL, IT_SHOTGUN, IT_RIFLE, IT_KATANA, IT_BAT, IT_BOTTLE, IT_VASE, IT_COUNT };
-#define MAX_ITEMS 64
+enum { IT_FIST, IT_PISTOL, IT_SHOTGUN, IT_RIFLE, IT_KATANA, IT_BAT, IT_BOTTLE, IT_VASE, IT_CLUB, IT_PIPE, IT_PROP, IT_COUNT };
+#define MAX_PROPS 160 // different models among the throwables and terminals (props.bin)
+#define MAX_ITEMS 96
 #define MAX_ITEM_DRAWS (MAX_ITEMS + MAX_SPAWNS)
-typedef struct { int kind; bool held; float rows[12]; } ItemDraw; // held: by an enemy, so the mesh made for his hand
+typedef struct { int kind, model; bool held; float rows[12]; } ItemDraw; // model: which one, for IT_PROP // held: by an enemy, so the mesh made for his hand
 // your hands: target is the kind you would take (or -1); swing 0..1 while a fist punches or throws (else -1);
 // anim is game seconds since the weapon was used (else -1); ammo: rounds, hits left on the bat, -1 once a gun has clicked empty
-typedef struct { int held, ammo, target, hand; float swing, anim, raise; bool aimed; float flash; int shot; } Player; // flash: 1 as you fire, 0 when the burst is gone
+typedef struct { int held, ammo, target, hand, model; float swing, anim, raise; bool aimed; float flash; int shot; } Player; // flash: 1 as you fire, 0 when the burst is gone
 // call before game_reset's effects are wanted: what you hold, and whether one of each lies ready
 void game_loadout(int start, bool lay_out, const float feet[3], float yaw);
 const Player *game_player(void);
@@ -57,6 +58,7 @@ bool game_take(const float eye[3], const float fw[3]);
 bool game_throw(const float eye[3], const float fw[3]);
 bool game_attack(const float eye[3], const float fw[3]); // the button pressed: shoot, swing or throw what you hold
 bool game_hold(float rdt, const float eye[3], const float fw[3]); // the button still down
+bool game_secret(const float eye[3], const float fw[3]); // true once, when you use the level's terminal
 void game_hands(float dt, const float eye[3], const float fw[3]); // every frame, in game time
 float game_shift(void); // the time speed your last actions ask for
 int game_items(ItemDraw *out);

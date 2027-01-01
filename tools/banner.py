@@ -148,7 +148,8 @@ for x in (0, 3):
             bul += f; bc += [[shade] * 3] * 3
 meshes["bullet"] = [("glass", np.array(bul), np.array(bc), None)]
 
-# the screen-facing node: a black backdrop behind everything and the lettering in front
+# the screen-facing node: the lettering on a plain black plate. There is no full-screen backdrop: HOME Menu
+# showed that one cut off as an oval, so the pieces float over the menu's own background instead.
 def panel(cx, cy, z, w, h):
     return np.array(quad([cx - w / 2, cy - h / 2, z], [cx + w / 2, cy - h / 2, z], [cx + w / 2, cy + h / 2, z], [cx - w / 2, cy + h / 2, z]), float)
 art = Image.open(lettering).convert("RGBA")
@@ -156,7 +157,7 @@ art = art.resize((240, round(art.height * 240 / art.width)), Image.LANCZOS)
 tex = Image.new("RGBA", (256, 64), (0, 0, 0, 0))
 tex.alpha_composite(art, ((256 - art.width) // 2, (64 - art.height) // 2))
 uv = np.array(quad([0, 1], [1, 1], [1, 0], [0, 0]), float)
-meshes["name"] = [("black", panel(0, 1, -12, 52, 31.5), np.zeros((6, 3)), None),
+meshes["name"] = [("black", panel(0, -2.4, 7.8, 25.6, 5.4), np.zeros((6, 3)), None),
                   ("letters", panel(0, -2.4, 8, 25.6, 6.4), np.ones((6, 3)), uv)]
 
 # ---------------- keyframes, thinned where straight lines will do ----------------
@@ -308,7 +309,7 @@ def project(p):
     z = 44.786 - p[:, 2]
     return np.stack([W / 2 + p[:, 0] / z * f, Hh / 2 - (p[:, 1] - 1) / z * f], 1), z
 def frame_image(t):
-    im = Image.new("RGB", (W, Hh), (0, 0, 0)); dr = ImageDraw.Draw(im, "RGBA")
+    im = Image.new("RGB", (W, Hh), (214, 214, 214)); dr = ImageDraw.Draw(im, "RGBA")
     tris = []
     for n in names:
         R = euler_matrix(sample(tracks[n]["rotation"], t)); pos = sample(tracks[n]["translation"], t); sc = sample(tracks[n]["scale"], t)
@@ -324,6 +325,8 @@ def frame_image(t):
                 tris.append((z[a:a + 3].mean(), [tuple(x0), tuple(x1), tuple(x2)], rgba))
     for _, pts, c in sorted(tris, key=lambda i: -i[0]):
         dr.polygon(pts, fill=c)
+    plate, _ = project(panel(0, -2.4, 7.8, 25.6, 5.4))
+    dr.rectangle([*plate.min(0), *plate.max(0)], fill=(0, 0, 0))
     corners, _ = project(panel(0, -2.4, 8, 25.6, 6.4))
     (x0, y0), (x1, y1) = corners.min(0), corners.max(0)
     cut = tex.resize((int(x1 - x0), int(y1 - y0)), Image.LANCZOS)

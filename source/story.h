@@ -6,4 +6,5 @@
 enum { STORY_ON, STORY_LEVEL, STORY_MENU };
 
 bool story_open(int before);     // false if no scene comes before this level
+bool story_secret(int level);   // the chat a level's terminal opens
 int story_step(u32 down, float dt); // also draws both screens

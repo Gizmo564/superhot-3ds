@@ -1,15 +1,10 @@
 #!/bin/sh
 # packages the built game as .cia files for the HOME Menu:  sh make-cia.sh 0.6.5
 # the animated banner comes from tools/banner.py
-# a second argument "faithful" packages the Faithful build: its own title, icon and title ID, so both can be installed
 set -e
 cd "$(dirname "$0")"
 T=cia/dl
-if [ "$2" = faithful ]; then
-	NAME="Superhot Faithful" ICON=faithful.png ELF=faithful.elf OUT="superhot3ds-faithful-$1.cia" CODE=CTR-H-SH3F ID=0xFF3D6
-else
-	NAME="Superhot 3DS" ICON=icon.png ELF=speedtest.elf OUT="superhot3ds-$1.cia" CODE=CTR-H-SH3D ID=0xFF3D5
-fi
+NAME="Superhot 3DS" ICON=icon.png ELF=faithful.elf OUT="superhot3ds-$1.cia" CODE=CTR-H-SH3D ID=0xFF3D5
 $T/bannertool/mac-x86_64/bannertool makesmdh -s "$NAME" -l "$NAME (personal port)" -p gizmo564 -i "$ICON" -o cia/icon.smdh
 $T/bannertool/mac-x86_64/bannertool makebanner -ci cia/banner.cgfx -a cia/banner.wav -o cia/banner-animated.bnr
 IFS=. read -r A B C <<V

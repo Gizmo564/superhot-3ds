@@ -18,6 +18,8 @@ void save_level(int level);     // you are now on this level
 void save_cleared(int level);
 bool save_has_cleared(int slot, int level);
 int save_cleared_count(int slot);
+void save_secret(int level);    // its terminal has been opened
+int save_secret_count(int slot);
 void save_kills(int kills);     // kept if it is the best; written with the next save
 void save_pick(int slot);
 void save_erase(int slot);

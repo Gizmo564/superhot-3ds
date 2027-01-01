@@ -8,7 +8,7 @@
 #include "world.h"
 
 #define CFG_VERSION 2
-static const Settings defaults = {CFG_VERSION, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, IT_COUNT, FOES_LEVEL, 0, 0, 0, 0, 0, 0,
+static const Settings defaults = {CFG_VERSION, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, OWN_WEAPON, FOES_LEVEL, 0, 0, 0, 0, 0, 0,
                                   2, 1, 0, 0, 0, 0, 0, 0, 0};
 Settings set;
 char level_name[64][24];
@@ -22,7 +22,7 @@ void settings_load(void) {
 	FILE *f = fopen(CFG, "rb");
 	if (f && fread(&s, 1, sizeof s, f) >= offsetof(Settings, lite3d) && (s.version == CFG_VERSION || s.version == 1)) {
 		set = s;
-		if (s.version == 1) set.version = CFG_VERSION, set.weapon = IT_COUNT, set.foes = FOES_LEVEL, set.layout = 0; // the old test setup
+		if (s.version == 1) set.version = CFG_VERSION, set.weapon = OWN_WEAPON, set.foes = FOES_LEVEL, set.layout = 0; // the old test setup
 	}
 	if (f) fclose(f);
 }
@@ -31,7 +31,7 @@ void settings_save(void) {
 	if (f) fwrite(&set, sizeof set, 1, f), fclose(f);
 }
 
-static const char *const ITEMS[IT_COUNT + 1] = {"fists", "pistol", "shotgun", "rifle", "katana", "bat", "bottle", "vase", "level's own"};
+static const char *const ITEMS[IT_VASE + 2] = {"fists", "pistol", "shotgun", "rifle", "katana", "bat", "bottle", "vase", "level's own"};
 static const char *const FOES[FOES_COUNT] = {"none", "fists", "pistols", "shotguns", "rifles", "bats", "mixed", "level's own"};
 static const char *const ONOFF[] = {"OFF", "ON"};
 static const char *const FLIP[] = {"NORMAL", "FLIPPED"};
@@ -100,7 +100,7 @@ static const Row audio_rows[] = {
 	{"Word sounds", &set.mute_words, 2, UNMUTE, 0, NULL},
 };
 static const Row test_rows[] = {
-	{"Start holding", &set.weapon, IT_COUNT + 1, ITEMS, NEEDS_RESTART, NULL},
+	{"Start holding", &set.weapon, IT_VASE + 2, ITEMS, NEEDS_RESTART, NULL},
 	{"Enemies", &set.foes, FOES_COUNT, FOES, NEEDS_RESTART, NULL},
 	{"Weapons laid out", &set.layout, 2, ONOFF, NEEDS_RESTART, "One of each, in front of you"},
 	{"Endless ammo", &set.endless, 2, ONOFF, 0, NULL},
@@ -268,7 +268,7 @@ static void draw_main(void) {
 			snprintf(line, sizeof line, " %c slot%d.sav  %s", i == slot_now ? '*' : ' ', i + 1, slots[i].used ? "" : "empty");
 			if (i == slot_pick) ui_mark(2, 2 + i * 3, line); else ui_text(2, 2 + i * 3, UI_WHITE, "%s", line);
 			if (slots[i].used)
-				ui_text(5, 3 + i * 3, UI_GREY, "level %02d  %d done  endless %d", (int)slots[i].level + 1, save_cleared_count(i), (int)slots[i].best);
+				ui_text(5, 3 + i * 3, UI_GREY, "level %02d  %d done  %d secrets  endless %d", (int)slots[i].level + 1, save_cleared_count(i), save_secret_count(i), (int)slots[i].best);
 		}
 		if (erasing) ui_text(2, 11, UI_WHITE, "X again erases slot%d.sav", slot_pick + 1);
 	} else draw_readme();

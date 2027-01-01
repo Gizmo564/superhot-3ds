@@ -1,3 +1,17 @@
+# 0.15.0
+
+- The name is "Superhot 3DS" again, with its old title ID, so it installs over that icon. The "Superhot Faithful"
+  icon can be deleted. Saved progress carries over.
+- The loose objects and melee weapons of the levels are in: things to pick up and throw, golf clubs and pipes.
+  Things you can pick up are no longer also baked into the level geometry (the doubled bats and floating guns).
+  The shovel some enemies carry uses the pipe's shape.
+- Secrets: the 27 hidden terminals and their chats, with a count on the Saves screen. The transmission for finding
+  all of them is not ported.
+- Enemies keep aiming while they walk or run.
+- The step ladder in 26STAIR and the train in 28STATION are no longer crushed by the simplifier.
+- HOME Menu banner: the full-screen black backing, which showed as an oval, is gone. The pieces now float over
+  the menu's background and only the lettering has a black plate.
+
 # 0.14.0 (Faithful only from here on)
 
 - Enemies now have the game's AI types. Campers hold their post, idle ones only watch, brawlers take melee weapons
@@ -59,4 +73,4 @@
 Known issues found in 0.13.0
 
 - The level geometry in this release is the same as 0.12.0. A fresh conversion does not reproduce it for 13TIRALL, 14SERV and 22HACKER: they come out far over the triangle budget. Do not reconvert without checking sizes.
-- The simplifier visibly damages some objects: a step ladder in 26STAIR, cabinets and the train in 28STATION, the long pipes in 32LONGWAY and the console desks in 32CORE.
+- The simplifier has damaged some objects before: check the cabinets in 28STATION, the long pipes in 32LONGWAY and the console desks in 32CORE.

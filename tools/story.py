@@ -37,7 +37,10 @@ ARG = r'("(?:[^"\\]|\\.)*"(?:\.T\(\))?)'
 
 def scene(name):
     code = open(CODE + name + '.cs', encoding='utf-8-sig').read()
-    code = code[code.index('void Start()'):].split('private void AddBrainScanPhase')[0]
+    start = code.find('void Start()')
+    if start < 0:  # the secret chats say it all in their constructor
+        start = code.index('public ' + name)
+    code = code[start:].split('private void AddBrainScanPhase')[0]
     out = []
     chat = 'ShowChatFrames' in code
     for m in re.finditer(r'\b(\w+)\s*\(', code):

@@ -249,7 +249,7 @@ float time_scale_target(float walk_speed, float turn_dps) {
 #define SEE_COS 0.72f    // about the edge of the screen
 #define MAX_SHARDS 160
 
-typedef struct { bool alive, present, struck; float p[3], yaw, t, cool, vy, side, side_time, blend, appear, warn, leg[2], step[2], from_leg[2]; int clip; uint32_t from; int weapon, hurt, string; float stun, stun_len; bool floating, entering; float in[3]; } Enemy; // entering: still behind its portal
+typedef struct { bool alive, present, struck; float p[3], yaw, t, cool, vy, side, side_time, blend, appear, warn, leg[2], step[2], from_leg[2]; int clip; uint32_t from; int weapon, hurt, string; float stun, stun_len; bool floating, entering; float in[3], heading; } Enemy; // entering: still behind its portal
 #define CLINKS 3 // pieces of each broken enemy that are heard landing
 typedef struct { bool live, mine, heard; float p[3], v[3], from[3], life, fade; int by; } Bullet; // fade: trail time left after it stops
 typedef struct { float c[3], v[3], axis[3], spin, delay, life; } Piece;
@@ -270,7 +270,8 @@ enum { AI_NO_PICKUP = 1, AI_STAND_SHOOT = 2 };
 static int level_ai[MAX_SPAWNS], level_flags[MAX_SPAWNS], ncamps, camp_of[MAX_SPAWNS];
 static float camp[MAX_CAMPS][3];
 static float level_pace[MAX_SPAWNS]; // how fast each handles his weapon (the Faithful build uses it)
-static struct { int kind; float p[3]; } level_item[MAX_ITEMS];
+static struct { int kind, model; float p[3]; } level_item[MAX_ITEMS];
+static struct { bool here, used; int model; float p[3]; } secret; // the terminal
 static bool gated = true;
 static bool swap_story;        // this level's script gives you the body swap
 static int swap_rule;
@@ -321,7 +322,7 @@ static Pose pose_of(const Enemy *e);
 static float lean_of(const Enemy *e);
 
 // ---------------- things that can be picked up ----------------
-typedef struct { bool live, rest, thrown; int kind, ammo; float p[3], v[3], yaw, tilt, spin; } Item;
+typedef struct { bool live, rest, thrown; int kind, ammo; float p[3], v[3], yaw, tilt, spin; int model; bool placed; } Item; // placed: still as the level put it
 typedef struct { float p[3], v[3], life; } Chip; // what is left of a broken bottle
 #define MAX_CHIPS 48
 static Item item[MAX_ITEMS];
@@ -358,10 +359,11 @@ static void muzzle(const float *p) {
 }
 
 static bool is_gun(int k) { return k == IT_PISTOL || k == IT_SHOTGUN || k == IT_RIFLE; }
-static bool breakable(int k) { return k == IT_BOTTLE || k == IT_VASE; }
-static bool sharp(int k) { return k == IT_KATANA || k == IT_BAT; }
+static bool breakable(int k) { return k == IT_BOTTLE || k == IT_VASE || k == IT_PROP; }
+static bool club(int k) { return k == IT_BAT || k == IT_CLUB || k == IT_PIPE; }
+static bool sharp(int k) { return k == IT_KATANA || club(k); }
 #define BAT_HITS 4 // the chunks it loses; after that only the stub is left, and it is thrown
-static int rounds(int k) { return k == IT_PISTOL ? 4 + rand() % 2 : k == IT_SHOTGUN ? 2 + rand() % 2 : k == IT_RIFLE ? 10 + rand() % 8 : k == IT_BAT ? BAT_HITS : 0; }
+static int rounds(int k) { return k == IT_PISTOL ? 4 + rand() % 2 : k == IT_SHOTGUN ? 2 + rand() % 2 : k == IT_RIFLE ? 10 + rand() % 8 : club(k) ? BAT_HITS : 0; }
 
 static Item *add_item(int kind, int ammo, const float *p) {
 	for (int i = 0; i < MAX_ITEMS; i++)
@@ -373,12 +375,14 @@ static Item *add_item(int kind, int ammo, const float *p) {
 }
 
 // put one down on whatever is under p
-static void lay(int kind, const float *p) {
+static void lay(int kind, const float *p, int model) {
 	Item *it = add_item(kind, rounds(kind), p);
 	if (!it) return;
 	float g;
 	it->rest = true;
-	if (world_ground(it->p, &g)) it->p[1] = g;
+	it->model = model;
+	it->placed = kind == IT_PROP; // its model is posed as in the level: on a shelf, a wall, a desk
+	if (!it->placed && world_ground(it->p, &g)) it->p[1] = g;
 }
 
 static void smash(Item *it) {
@@ -426,7 +430,7 @@ static void lay_out(void) {
 		float a = lay_yaw + (i - 3) * 0.27f, d[3] = {-sinf(a), 0, -cosf(a)}, o[3] = {lay_feet[0], lay_feet[1] + 0.6f, lay_feet[2]};
 		float far = fminf(1.7f, world_ray(o, d, 3, 0) - 0.25f);
 		float p[3] = {lay_feet[0] + d[0] * far, lay_feet[1] + 0.3f, lay_feet[2] + d[2] * far};
-		lay(kinds[i], p);
+		lay(kinds[i], p, 0);
 	}
 }
 
@@ -460,13 +464,22 @@ bool game_take(const float eye[3], const float fw[3]) {
 	if (me.held != IT_FIST) { // swap: what you had drops where you stand
 		float p[3] = {eye[0] + fw[0] * 0.4f, eye[1] - 0.4f, eye[2] + fw[2] * 0.4f};
 		Item *old = add_item(me.held, me.ammo, p);
-		if (old) old->spin = 3;
+		if (old) old->spin = 3, old->model = me.model;
 	}
-	me.held = it->kind; me.ammo = it->ammo;
+	me.held = it->kind; me.ammo = it->ammo; me.model = it->model;
 	me.raise = 1; me.swing = -1; me.anim = -1; held_for = 0; cool = 0.15f;
 	time_shift(0.2f, 0.5f);
 	it->live = false;
 	emit(SND_PICKUP, eye);
+	return true;
+}
+
+bool game_secret(const float eye[3], const float fw[3]) {
+	if (!secret.here || secret.used || hit) return false;
+	float d[3] = {secret.p[0] - eye[0], secret.p[1] + 0.9f - eye[1], secret.p[2] - eye[2]}, t = dot(d, fw);
+	float flat = hypotf(d[0], d[2]);
+	if (t < 0 || flat > 2.5f || dot(d, d) - t * t > 0.6f * 0.6f) return false;
+	secret.used = true;
 	return true;
 }
 
@@ -497,6 +510,7 @@ bool game_throw(const float eye[3], const float fw[3]) {
 	for (int k = 0; k < 3; k++) it->v[k] = fw[k] * speed;
 	it->v[1] += 0.6f;
 	it->thrown = true;
+	it->model = me.model;
 	it->yaw = atan2f(-fw[0], -fw[2]);
 	it->spin = 14;
 	me.held = IT_FIST; me.ammo = 0; me.anim = -1;
@@ -576,7 +590,7 @@ static void hit_him(Enemy *e, const float *eye, const float *fw) {
 // Katana.cs, SimpleMeleeWeapon.cs, TakedownWeapon.cs: one ray from the crosshair; false if nothing came of it
 static bool melee(const float *eye, const float *fw) {
 	int k = me.held;
-	float reach = k == IT_KATANA ? 3.1f : k == IT_BAT ? 3.0f : 2.0f;
+	float reach = k == IT_KATANA ? 3.1f : club(k) ? 3.0f : 2.0f;
 	if (k == IT_KATANA) // the blade cuts bullets out of the air
 		for (int i = 0; i < MAX_BULLETS; i++) {
 			Bullet *b = &bullet[i];
@@ -592,13 +606,14 @@ static bool melee(const float *eye, const float *fw) {
 	}
 	me.anim = 0;
 	if (k == IT_KATANA) { cool = 0.15f; emit(SND_SLASH, eye); time_shift(0.1f, 0.5f); }
-	if (k == IT_BAT) { cool = 0.4f; emit(SND_SWING, eye); time_shift(0.075f, 0.2f); me.ammo -= me.ammo > 0 && !endless; }
+	if (club(k)) { cool = 0.4f; emit(SND_SWING, eye); time_shift(0.075f, 0.2f); me.ammo -= me.ammo > 0 && !endless; }
 	if (k == IT_FIST) {
 		me.hand = !me.hand; me.swing = 0; swing_t = 0.28f; cool = 0.1f;
 		emit(SND_SWING, eye); time_shift(0.2f, 0.5f);
 	}
 	if (prize_hit) taken = 0;
 	if (e) hit_him(e, eye, fw);
+	if ((k == IT_CLUB || k == IT_PIPE) && me.ammo == 0) me.held = IT_FIST, emit(SND_BREAK, eye); // it is used up
 	return true;
 }
 
@@ -696,13 +711,14 @@ int game_items(ItemDraw *out) {
 	for (int i = 0; i < MAX_ITEMS; i++) {
 		const Item *it = &item[i];
 		if (!it->live) continue;
-		bool stands = breakable(it->kind) && it->rest;
+		bool stands = (it->kind == IT_BOTTLE || it->kind == IT_VASE) && it->rest;
 		// lying: rolled onto its side; flying: tumbling; bottles and vases stand on end
 		float yc = cosf(it->yaw), ys = sinf(it->yaw), a = stands ? -1.5708f : it->tilt, c = cosf(a), s = sinf(a);
-		float roll = !it->rest || stands ? 0 : 1.5708f, rc = cosf(roll), rs = sinf(roll);
+		float roll = !it->rest || stands || it->kind == IT_PROP ? 0 : 1.5708f, rc = cosf(roll), rs = sinf(roll);
 		float up = !it->rest ? 0 : stands ? 0.16f : it->kind == IT_VASE ? 0.15f : 0.03f;
 		ItemDraw *d = &out[n++];
-		d->kind = it->kind; d->held = false;
+		d->kind = it->kind; d->held = false; d->model = it->model;
+		if (it->placed) yc = 1, ys = 0;
 		float r[12] = {yc * rc + ys * s * rs, -yc * rs + ys * s * rc, ys * c, it->p[0],
 		               c * rs, c * rc, -s, it->p[1] + up,
 		               -ys * rc + yc * s * rs, ys * rs + yc * s * rc, yc * c, it->p[2]};
@@ -715,13 +731,19 @@ int game_items(ItemDraw *out) {
 		float h[12], yc = cosf(e->yaw), ys = sinf(e->yaw), lean = lean_of(e), lc = cosf(lean), ls = sinf(lean);
 		for (int k = 0; k < 12; k++) h[k] = M->hand[p.a * 12 + k] + (M->hand[p.b * 12 + k] - M->hand[p.a * 12 + k]) * p.mix;
 		ItemDraw *d = &out[n++];
-		d->kind = e->weapon; d->held = true;
+		d->kind = e->weapon; d->held = true; d->model = 0;
 		for (int k = 0; k < 4; k++) { // hand, then the stagger's lean, then the enemy's turn and place
 			float x = h[k], y = h[4 + k] * lc - h[8 + k] * ls, z = h[4 + k] * ls + h[8 + k] * lc;
 			d->rows[k] = yc * x + ys * z + (k == 3 ? e->p[0] : 0);
 			d->rows[4 + k] = y + (k == 3 ? e->p[1] : 0);
 			d->rows[8 + k] = -ys * x + yc * z + (k == 3 ? e->p[2] : 0);
 		}
+	}
+	if (secret.here) {
+		ItemDraw *d = &out[n++];
+		float r[12] = {1, 0, 0, secret.p[0], 0, 1, 0, secret.p[1], 0, 0, 1, secret.p[2]};
+		d->kind = IT_PROP; d->held = false; d->model = secret.model;
+		memcpy(d->rows, r, sizeof r);
 	}
 	return n;
 }
@@ -732,7 +754,7 @@ int game_item_count(int kind) {
 	for (int i = 0; i < MAX_ITEMS; i++) n += item[i].live && item[i].kind == kind;
 	return n;
 }
-void game_place_item(int kind, const float p[3]) { lay(kind, p); }
+void game_place_item(int kind, const float p[3]) { lay(kind, p, 0); }
 
 void game_init(const Model *model, const Spawn *spawns, int n, const Gate *gate) {
 	M = model; S = spawns; G = gate;
@@ -752,7 +774,7 @@ void game_init(const Model *model, const Spawn *spawns, int n, const Gate *gate)
 }
 
 static int weapon_named(const char *w) {
-	static const char *const names[IT_COUNT] = {"fist", "pistol", "shotgun", "rifle", "katana", "bat", "bottle", "vase"};
+	static const char *const names[IT_COUNT] = {"fist", "pistol", "shotgun", "rifle", "katana", "bat", "bottle", "vase", "club", "pipe", "prop"};
 	if (!strcmp(w, "random_gun")) return IT_PISTOL + rand() % 3;
 	for (int k = 0; k < IT_COUNT; k++) if (!strcmp(w, names[k])) return k;
 	return -1; // something the port has no model for yet
@@ -767,6 +789,7 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 	memset(level_weapon, 0, sizeof level_weapon);
 	ncamps = 0;
 	level_nitems = 0;
+	secret.here = secret.used = false;
 	*give = IT_FIST;
 	long begin = ftell(f);
 	for (int glass = 0; glass < 2; glass++) { // twice over: weapons get the room before bottles
@@ -775,10 +798,16 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 			int wave, k;
 			float p[3];
 			if (ncamps < MAX_CAMPS && sscanf(line, "camp %f %f %f", &p[0], &p[1], &p[2]) == 3) memcpy(camp[ncamps++], p, sizeof p);
-			else if (sscanf(line, "item %31s %f %f %f", word, &p[0], &p[1], &p[2]) == 4) {
+			else if (!glass && sscanf(line, "secret %f %f %f %d", &p[0], &p[1], &p[2], &k) == 4) {
+				secret.here = true; secret.model = k;
+				memcpy(secret.p, p, sizeof p);
+			} else if (sscanf(line, "item %31s %f %f %f", word, &p[0], &p[1], &p[2]) == 4) {
 				k = weapon_named(word);
 				if (k < 0 || (k == IT_BOTTLE || k == IT_VASE) != glass || level_nitems >= MAX_LAID) continue;
+				int model = 0;
+				sscanf(line, "item %*s %*f %*f %*f %d", &model);
 				level_item[level_nitems].kind = k;
+				level_item[level_nitems].model = model;
 				memcpy(level_item[level_nitems++].p, p, sizeof p);
 			} else if (glass) continue;
 			else if (!strncmp(line, "scene CageFight", 15)) cage = true;
@@ -858,7 +887,7 @@ void game_reset(int foes) {
 	nsounds = 0;
 	door = 0;
 	world_set_doors(false);
-	for (int i = 0; i < level_nitems; i++) lay(level_item[i].kind, level_item[i].p);
+	for (int i = 0; i < level_nitems; i++) lay(level_item[i].kind, level_item[i].p, level_item[i].model);
 	if (laying) lay_out();
 	if (mode == FOES_OFF) return;
 	for (int i = 0; i < nspawn; i++) spawn_enemy(i);
@@ -878,14 +907,22 @@ static float wrap_angle(float a) { return a - 6.2831853f * floorf((a + 3.1415926
 #define STEP_TIME 0.2f
 #define STEP_LIFT 0.12f
 
+static bool loops(int clip) { return clip == CLIP_WALK || clip == CLIP_RUN || clip == CLIP_WALK_AIM || clip == CLIP_RUN_AIM; }
+
 // after thinking: turn at a human speed, and move the feet one at a time so the planted one never slides
 static void turn(Enemy *e, float was, float dt) {
 	float d = wrap_angle(e->yaw - was), most = TURN_RATE * dt;
 	e->yaw = wrap_angle(was + fmaxf(-most, fminf(most, d)));
-	if (e->clip == CLIP_WALK || e->clip == CLIP_RUN) { // the walk moves the feet itself
+	if (loops(e->clip)) { // the walk moves the feet itself
 		for (int k = 0; k < 2; k++) {
 			e->step[k] = 0;
-			float off = wrap_angle(e->yaw - e->leg[k]);
+			float to = e->yaw;
+			if (e->clip >= CLIP_WALK_AIM) { // the legs go where he is going, forwards or back
+				float side = wrap_angle(e->heading - e->yaw);
+				if (fabsf(side) > 1.5708f) side = wrap_angle(side + 3.14159265f);
+				to = wrap_angle(e->yaw + fminf(1.0f, fmaxf(-1.0f, side)));
+			}
+			float off = wrap_angle(to - e->leg[k]);
 			e->leg[k] = wrap_angle(e->leg[k] + off * fminf(1, dt * 10));
 		}
 		return;
@@ -903,8 +940,6 @@ static void turn(Enemy *e, float was, float dt) {
 		if (s >= 1) e->step[k] = 0;
 	}
 }
-
-static bool loops(int clip) { return clip == CLIP_WALK || clip == CLIP_RUN; }
 
 static Pose clip_pose(const Enemy *e) {
 	const Clip *c = &M->clip[e->clip];
@@ -1330,7 +1365,7 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		float nearest = brawler ? (dist > 1.5f ? 1.5f : 0) : ai == AI_DEFENSIVE || ai == AI_CAMPER ? 12 : dist;
 		for (int n = 0; n < MAX_ITEMS; n++) {
 			Item *it = &item[n];
-			if (!it->live || !(is_gun(it->kind) || it->kind == IT_BAT) || (brawler && is_gun(it->kind)) || dot(it->v, it->v) > 9 || fabsf(it->p[1] - e->p[1]) > 1.2f) continue;
+			if (!it->live || !(is_gun(it->kind) || club(it->kind)) || (brawler && is_gun(it->kind)) || dot(it->v, it->v) > 9 || fabsf(it->p[1] - e->p[1]) > 1.2f) continue;
 			float d = hypotf(it->p[0] - e->p[0], it->p[2] - e->p[2]);
 			if (d < nearest) { nearest = d; want = it; }
 		}
@@ -1426,7 +1461,9 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		if (j != i && enemy[j].alive && enemy[j].present && d < 0.6f && d > 1e-3f) world_move(e->p, ax / d * (0.6f - d), az / d * (0.6f - d));
 	}
 	if (!keep_aim) e->yaw = atan2f(-tx, -tz);
-	set_clip(e, run ? CLIP_RUN : CLIP_WALK);
+	e->heading = atan2f(-tx, -tz);
+	if (keep_aim) set_clip(e, run ? CLIP_RUN_AIM : CLIP_WALK_AIM);
+	else set_clip(e, run ? CLIP_RUN : CLIP_WALK);
 }
 
 static void bring_next_turn(void) {

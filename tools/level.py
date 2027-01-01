@@ -229,7 +229,7 @@ def pane_points(sc, go):
 
 # Things the general simplifier ruins, in the two tower scenes: they get their own shape and their own
 # triangles, outside the level's budget.
-CARE = ('TowerCorridor', 'TowerTop3')
+CARE = ('TowerCorridor', 'TowerTop3', 'newStaircase', 'CezaryTower00b_2_P')
 FIXED = {}                                      # id of a part's triangle list -> the list (kept alive)
 
 
@@ -267,6 +267,17 @@ def careful(name, P, F):
     """The part's own stand-in, or None to simplify it like everything else."""
     if 'muscle-cable' in name:
         return spindle(P)
+    if 'step-ladder' in name:                   # thin rails and rungs: half the triangles is the floor
+        if len(F) <= 900:
+            return P, F
+        Q, G = weld(P, F, 0.004)
+        Q, G = fast_simplification.simplify(Q.astype(np.float32), G.astype(np.int32), target_count=900, agg=3)
+        return Q.astype(np.float64), G.astype(np.int64)
+    if 'monorail-train' in name:                # long flat panels: join near corners first, then thin
+        Q, G = weld(P, F, 0.06)
+        if len(G) > 3000:
+            Q, G = fast_simplification.simplify(Q.astype(np.float32), G.astype(np.int32), target_count=3000, agg=5)
+        return Q.astype(np.float64), G.astype(np.int64)
     if 'Amiga monitor' in name:                 # already light
         return P, F
     if 'konsoleta-pulpit' in name:              # the control desks and their screens
@@ -628,7 +639,7 @@ def kind_of(name):
     n = name.lower()
     for word, kind in (('baseball', 'bat'), ('katana', 'katana'), ('shotgun', 'shotgun'), ('machine', 'rifle'),
                        ('rifle', 'rifle'), ('pistol', 'pistol'), ('butelka', 'bottle'), ('bottle', 'bottle'),
-                       ('vase', 'vase'), ('wazon', 'vase')):
+                       ('vase', 'vase'), ('wazon', 'vase'), ('golfcul', 'club'), ('gazrurka', 'pipe'), ('shovel', 'pipe')):
         if word in n:
             return kind
     warnings.append('no model in the port yet for: ' + name)

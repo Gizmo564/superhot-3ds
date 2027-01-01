@@ -1,0 +1,331 @@
+#include "gametext.h"
+#include "menu.h"
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include "ui.h"
+#include "world.h"
+
+#define CFG "sdmc:/superhot3ds.cfg"
+#define CFG_VERSION 2
+static const Settings defaults = {CFG_VERSION, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, IT_COUNT, FOES_LEVEL, 0, 0, 0};
+Settings set;
+char level_name[64][24];
+int level_count, menu_level, saved_level;
+
+void settings_load(void) {
+	set = defaults;
+	Settings s = defaults;
+	FILE *f = fopen(CFG, "rb");
+	if (f && fread(&s, 1, sizeof s, f) >= offsetof(Settings, lite3d) && (s.version == CFG_VERSION || s.version == 1)) {
+		set = s;
+		if (s.version == 1) set.version = CFG_VERSION, set.weapon = IT_COUNT, set.foes = FOES_LEVEL, set.layout = 0; // the old test setup
+	}
+	if (f) fclose(f);
+}
+void settings_save(void) {
+	FILE *f = fopen(CFG, "wb");
+	if (f) fwrite(&set, sizeof set, 1, f), fclose(f);
+}
+
+static const char *const ITEMS[IT_COUNT + 1] = {"fists", "pistol", "shotgun", "rifle", "katana", "bat", "bottle", "vase", "level's own"};
+static const char *const FOES[FOES_COUNT] = {"none", "fists", "pistols", "shotguns", "rifles", "bats", "mixed", "level's own"};
+static const char *const ONOFF[] = {"OFF", "ON"};
+static const char *const FLIP[] = {"NORMAL", "FLIPPED"};
+static const char *const SCHEME[] = {"A: R use, L throw", "B: R take, L use"};
+
+// ---- settings pages ----
+typedef struct { const char *label; int *value; int count; const char *const *names; int action; const char *note; } Row;
+#define ONOFF_ROW(label, field, note) {label, &set.field, 2, ONOFF, 0, note}
+#define RUN(label, action) {label, NULL, 0, NULL, action, NULL}
+enum { SHOW_README = 100, SHOW_CREDITS, NEEDS_RESTART = 200 };
+
+static const Row input_rows[] = {
+	RUN("Resume", DO_RESUME),
+	ONOFF_ROW("Gyro look", gyro, NULL),
+	RUN("Recalibrate gyro", DO_CALIBRATE),
+	{"Gyro turning", &set.turnflip, 2, FLIP, 0, NULL},
+	{"Gyro tilt", &set.tiltflip, 2, FLIP, 0, NULL},
+	{"Buttons", &set.scheme, 2, SCHEME, 0, "B scheme: L+R together throws"},
+	RUN("Restart level", DO_RESTART),
+	RUN("Quit to piOS", DO_MENU),
+};
+static const Row gfx_rows[] = {
+	ONOFF_ROW("Lighter 3D", lite3d, "In 3D, skip corners, bloom, AA"),
+	ONOFF_ROW("Anti-aliasing", aa, "Heavy: smoother edges"),
+	ONOFF_ROW("Sharp 2D (800 wide)", hires, "Only with 3D off, not with AA"),
+	ONOFF_ROW("Corner shading", corners, "Heavy: 4x the level triangles"),
+	ONOFF_ROW("Enemy shadows", shadows, NULL),
+	ONOFF_ROW("Glass shine", shine, NULL),
+	ONOFF_ROW("Bouncing shards", bounce, NULL),
+	ONOFF_ROW("Muzzle flash", muzzle, NULL),
+	ONOFF_ROW("Bloom", bloom, NULL),
+	ONOFF_ROW("Glowing insides", glow, NULL),
+	ONOFF_ROW("Distance haze", haze, NULL),
+	ONOFF_ROW("Vignette", vignette, NULL),
+	ONOFF_ROW("Full-detail enemies", detail, "Heavy: no far-away models"),
+	ONOFF_ROW("Show frame rate", fps, NULL),
+};
+static const char *const VOL[] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"};
+static const Row audio_rows[] = {
+	{"Volume", &set.volume, 11, VOL, 0, NULL},
+	ONOFF_ROW("Slow with time", slow, NULL),
+};
+static const Row test_rows[] = {
+	{"Start holding", &set.weapon, IT_COUNT + 1, ITEMS, NEEDS_RESTART, NULL},
+	{"Enemies", &set.foes, FOES_COUNT, FOES, NEEDS_RESTART, NULL},
+	{"Weapons laid out", &set.layout, 2, ONOFF, NEEDS_RESTART, "One of each, in front of you"},
+	{"Endless ammo", &set.endless, 2, ONOFF, 0, NULL},
+	RUN("Restart level", DO_RESTART),
+	RUN("Skip to next level", DO_NEXT),
+	RUN("Stress test (40s)", DO_STRESS),
+};
+static const Row file_rows[] = {RUN("readme.txt", SHOW_README), RUN("credits.exe", SHOW_CREDITS)};
+#define N(a) (int)(sizeof a / sizeof *a)
+static const struct { const char *name; const Row *row; int n; } pages[] = {
+	{"INPUT", input_rows, N(input_rows)}, {"GFX", gfx_rows, N(gfx_rows)}, {"AUDIO", audio_rows, N(audio_rows)},
+	{"TEST", test_rows, N(test_rows)}, {"FILES", file_rows, N(file_rows)}};
+#define PAGES N(pages)
+#define SHOWN 8 // rows of a page visible at once, from console row 3
+
+static int page, sel, top_row, view; // view: 0 the pages, else a file being read
+static bool dirty, restart_due;
+
+static void draw_readme(void) {
+	ui_frame("readme.txt");
+	ui_team(22);
+	ui_center(8, UI_GREY, GT_0);
+	ui_center(10, UI_WHITE, GT_1);
+	ui_center(11, UI_GREY, "Released on 25th of February 2016");
+}
+static void draw_credits(void) {
+	ui_frame("credits.exe");
+	ui_center(4, UI_WHITE, "SUPERHOT");
+	ui_center(5, UI_GREY, "by SUPERHOT Team");
+	ui_center(8, UI_GREY, "3DS port for personal use");
+	ui_center(9, UI_GREY, "gizmo564");
+}
+
+static void draw_pause(void) {
+	ui_begin(GFX_BOTTOM);
+	if (view) {
+		if (view == SHOW_README) draw_readme(); else draw_credits();
+		ui_text(2, 13, UI_GREY, "B back");
+		ui_end();
+		return;
+	}
+	ui_frame("SETTINGS");
+	for (int i = 0, c = 1; i < PAGES; c += strlen(pages[i].name) + 3, i++) {
+		char tab[12];
+		snprintf(tab, sizeof tab, " %s ", pages[i].name);
+		if (i == page) ui_mark(c, 1, tab); else ui_text(c, 1, UI_GREY, "%s", tab);
+	}
+	ui_rule(2);
+	const Row *r = pages[page].row;
+	for (int i = top_row; i < pages[page].n && i < top_row + SHOWN; i++) {
+		const char *value = r[i].value ? r[i].names[*r[i].value] : "";
+		char line[40];
+		int dots = 34 - (int)strlen(value);
+		snprintf(line, sizeof line, " %s ", r[i].label);
+		for (int k = strlen(line); r[i].value && k < dots && k < 38; k++) line[k] = '.', line[k + 1] = 0;
+		snprintf(line + strlen(line), sizeof line - strlen(line), " %s ", value);
+		if (i == sel) ui_mark(1, 3 + i - top_row, line); else ui_text(1, 3 + i - top_row, UI_WHITE, "%s", line);
+	}
+	if (top_row > 0) ui_text(38, 3, UI_GREY, "^");
+	if (top_row + SHOWN < pages[page].n) ui_text(38, 2 + SHOWN, UI_GREY, "v");
+	ui_rule(11);
+	if (r[sel].note) ui_text(2, 12, UI_GREY, "%s", r[sel].note);
+	ui_text(2, 13, UI_GREY, "L/R page  A change  START back");
+	ui_end();
+}
+
+void pause_open(void) { page = sel = top_row = view = 0; restart_due = false; dirty = true; }
+
+static int leave(void) {
+	settings_save();
+	return restart_due ? DO_RESTART : DO_RESUME;
+}
+
+int pause_step(u32 down, const touchPosition *touch) {
+	int done = DO_NOTHING, turn = 0;
+	bool choose = false;
+	if (view) {
+		if (down & (KEY_B | KEY_A | KEY_START | KEY_TOUCH)) view = 0, dirty = true;
+	} else {
+		if (down & (KEY_START | KEY_B)) return leave();
+		if (down & KEY_L) turn = PAGES - 1;
+		if (down & KEY_R) turn = 1;
+		if ((down & KEY_TOUCH) && touch->py < 32) {
+			for (int i = 0, c = 1; i < PAGES; c += strlen(pages[i].name) + 3, i++)
+				if (touch->px >= c * 8 && touch->px < (c + (int)strlen(pages[i].name) + 3) * 8) turn = (i - page + PAGES) % PAGES;
+		}
+		if (turn) page = (page + turn) % PAGES, sel = top_row = 0, dirty = true;
+		int n = pages[page].n;
+		if (down & (KEY_DUP | KEY_CPAD_UP)) sel = (sel + n - 1) % n, dirty = true;
+		if (down & (KEY_DDOWN | KEY_CPAD_DOWN)) sel = (sel + 1) % n, dirty = true;
+		if ((down & KEY_TOUCH) && touch->py >= 48 && touch->py < 48 + SHOWN * 16) {
+			int i = top_row + (touch->py - 48) / 16;
+			if (i < n) sel = i, choose = true;
+		}
+		if (sel < top_row) top_row = sel;
+		if (sel >= top_row + SHOWN) top_row = sel - SHOWN + 1;
+		int step = down & (KEY_DLEFT | KEY_CPAD_LEFT) ? -1 : down & (KEY_DRIGHT | KEY_CPAD_RIGHT) ? 1 : 0;
+		const Row *r = &pages[page].row[sel];
+		if (choose || (down & KEY_A)) step = 1, choose = true;
+		if (step && r->value) {
+			*r->value = (*r->value + r->count + step) % r->count;
+			if (r->action == NEEDS_RESTART) restart_due = true;
+			dirty = true;
+		} else if (choose && r->action) {
+			if (r->action == SHOW_README || r->action == SHOW_CREDITS) view = r->action, dirty = true;
+			else {
+				settings_save();
+				done = r->action == DO_RESUME ? leave() : r->action;
+			}
+		}
+	}
+	if (dirty) draw_pause(), dirty = false;
+	return done;
+}
+
+// ---- the main menu ----
+static const struct { const char *name, *type; } files[] = {
+	{"superhot.exe", "--FILE->"}, {"LEVELS", ">FOLDER<"}, {"SETTINGS", ">FOLDER<"}, {"readme.txt", "--FILE->"},
+	{"credits.exe", "--FILE->"}, {"quit.exe", "--FILE->"}, {"rocket.exe", "--FILE->"}};
+enum { F_PLAY, F_LEVELS, F_SETTINGS, F_README, F_CREDITS, F_QUIT, F_ROCKET };
+static int pick, open_file, code, frame, level_pick;
+static bool rocket, in_settings, menu_dirty;
+
+// the hidden file: type it out a letter at a time
+static void draw_rocket(void) {
+	static const char *const art[] = {"    /\\    ", "   /  \\   ", "   |  |   ", "   |  |   ", "  /|  |\\  ", " /_|__|_\\ ", "    /\\    ", "   *  *   "};
+	ui_begin(GFX_BOTTOM);
+	ui_frame("rocket.exe");
+	for (int i = 0; i < 8; i++) ui_text(15, 2 + i, i < 6 ? UI_WHITE : (frame / 8 + i) & 1 ? UI_WHITE : UI_GREY, "%s", art[i]);
+	const char *words = "ported by team rocket";
+	int n = frame / 5 < (int)strlen(words) ? frame / 5 : (int)strlen(words);
+	ui_text(9, 11, UI_WHITE, "%.*s%s", n, words, frame / 20 & 1 ? "_" : "");
+	ui_end();
+}
+
+static void draw_main(void) {
+	ui_begin(GFX_TOP);
+	ui_frame(NULL);
+	for (int i = 0; i < (rocket ? 7 : 6); i++) {
+		char line[32];
+		snprintf(line, sizeof line, " %-12s %s ", files[i].name, files[i].type);
+		if (i == pick) ui_mark(1, 2 + i, line); else ui_text(1, 2 + i, UI_WHITE, "%s", line);
+	}
+	ui_rule(12);
+	ui_text(2, 13, UI_WHITE, "C:\\");
+	ui_text(27, 2, UI_WHITE, "%s", files[pick].name);
+	if (pick == F_PLAY) ui_text(27, 4, UI_GREY, GT_2);
+	ui_end();
+	if (open_file == F_ROCKET + 1) { draw_rocket(); return; }
+	ui_begin(GFX_BOTTOM);
+	if (open_file == F_CREDITS + 1) draw_credits();
+	else if (open_file == F_LEVELS + 1) {
+		ui_frame("LEVELS");
+		int top = level_pick - 4 < 0 ? 0 : level_pick - 4;
+		if (top > level_count - 9) top = level_count > 9 ? level_count - 9 : 0;
+		for (int i = top; i < level_count && i < top + 9; i++) {
+			char line[32];
+			snprintf(line, sizeof line, " %02d %-16s", i + 1, level_name[i]);
+			if (i == level_pick) ui_mark(2, 2 + i - top, line); else ui_text(2, 2 + i - top, UI_WHITE, "%s", line);
+		}
+	} else draw_readme();
+	ui_text(2, 13, UI_GREY, open_file == F_LEVELS + 1 ? "A play  B back  L/R jump" : open_file ? "B back" : "A open");
+	ui_end();
+}
+
+void main_open(void) { pick = open_file = code = 0; in_settings = false; menu_dirty = true; }
+
+int main_step(u32 down, const touchPosition *touch) {
+	static const u32 secret[10] = {KEY_DUP, KEY_DUP, KEY_DDOWN, KEY_DDOWN, KEY_DLEFT, KEY_DRIGHT, KEY_DLEFT, KEY_DRIGHT, KEY_B, KEY_A};
+	int done = DO_NOTHING, n = rocket ? 7 : 6;
+	frame++;
+	if (in_settings) {
+		int r = pause_step(down, touch);
+		if (r == DO_RESUME || r == DO_RESTART || r == DO_MENU || r == DO_NEXT) in_settings = false, menu_dirty = true;
+		else if (r == DO_CALIBRATE || r == DO_STRESS) return r;
+		if (in_settings) return DO_NOTHING;
+		down = 0;
+	}
+	u32 keys = down & (KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B);
+	if (keys && !open_file) {
+		code = keys & secret[code] ? code + 1 : (keys & KEY_DUP ? 1 : 0);
+		if (code == 10) { rocket = true; code = 0; pick = F_ROCKET; menu_dirty = true; return DO_NOTHING; }
+	}
+	if (open_file) {
+		int step = 0;
+		if (open_file == F_LEVELS + 1) {
+			if (down & (KEY_DUP | KEY_CPAD_UP)) step = -1;
+			if (down & (KEY_DDOWN | KEY_CPAD_DOWN)) step = 1;
+			if (down & (KEY_L | KEY_DLEFT)) step = -8;
+			if (down & (KEY_R | KEY_DRIGHT)) step = 8;
+		}
+		if (step) level_pick = (level_pick + step + level_count) % level_count, menu_dirty = true;
+		else if (open_file == F_LEVELS + 1 && (down & KEY_A)) done = DO_START, menu_level = level_pick;
+		else if (down & (KEY_B | KEY_A | KEY_START)) open_file = 0, menu_dirty = true;
+	} else {
+		if (down & (KEY_DUP | KEY_CPAD_UP)) pick = (pick + n - 1) % n, menu_dirty = true;
+		if (down & (KEY_DDOWN | KEY_CPAD_DOWN)) pick = (pick + 1) % n, menu_dirty = true;
+		if (down & (KEY_A | KEY_START)) {
+			menu_dirty = true;
+			if (pick == F_PLAY) done = DO_START, menu_level = saved_level;
+			else if (pick == F_QUIT) done = DO_QUIT;
+			else if (pick == F_SETTINGS) { in_settings = true; pause_open(); page = 1; pause_step(0, touch); return DO_NOTHING; }
+			else open_file = pick + 1, frame = 0, level_pick = saved_level;
+		}
+	}
+	// drawn twice over, so both of the top screen's buffers hold it
+	static int again;
+	if (menu_dirty) again = 2, menu_dirty = false;
+	if (again) draw_main(), again--;
+	else if (open_file == F_ROCKET + 1) draw_rocket();
+	return done;
+}
+
+// ---- while playing ----
+
+static char heard[4][48];
+static int nheard, said_count;
+void hud_said(const char *word) {
+	said_count++;
+	if (!word) { nheard = 0; return; }
+	if (nheard == 4) memmove(heard, heard + 1, sizeof heard - sizeof *heard), nheard--;
+	snprintf(heard[nheard++], sizeof *heard, "%s", word);
+}
+
+void hud_draw(const Hud *h, bool force) {
+	static char last[200];
+	char now[200];
+	snprintf(now, sizeof now, "%d %d %d %d %d %d%d%d %d %d %.0f %.1f %.1f", h->held, h->ammo, h->target, h->enemies, h->ending, h->aimed, h->hit, h->done,
+	         said_count, set.scheme, set.fps ? h->fps : 0, set.fps ? h->cpu : 0, set.fps ? h->gpu : 0);
+	if (!force && !strcmp(now, last)) return;
+	strcpy(last, now);
+	ui_begin(GFX_BOTTOM);
+	if (h->ending) ui_word(h->ending);
+	else {
+		ui_frame("superhot.exe");
+		for (int i = 0; i < nheard; i++) ui_text(2, 2 + i, i == nheard - 1 ? UI_WHITE : UI_GREY, "> %.34s", heard[i]);
+		if (!nheard) ui_text(2, 2, UI_GREY, "> %s", h->level);
+		ui_rule(6);
+		ui_text(2, 7, UI_WHITE, "holding  %s", ITEMS[h->held]);
+		if (h->held == IT_PISTOL || h->held == IT_SHOTGUN || h->held == IT_RIFLE)
+			ui_text(2, 8, UI_WHITE, "ammo     %d%s", h->ammo > 0 ? h->ammo : 0, h->ammo > 0 ? "" : "  - throw it");
+		ui_text(2, 9, UI_GREY, "enemies  %d", h->enemies);
+		if (h->target >= 0) {
+			char take[40];
+			snprintf(take, sizeof take, " R  take %s ", ITEMS[h->target]);
+			if (set.scheme || h->aimed || h->held == IT_FIST) ui_mark(2, 10, take);
+		}
+		if (h->hit) ui_mark(2, 11, " YOU WERE HIT - R to restart ");
+		else if (h->done) ui_text(2, 11, UI_WHITE, "all down - take the pyramid");
+		if (set.fps) ui_text(2, 12, UI_GREY, "%3.0f fps  cpu %4.1f gpu %4.1f ms", h->fps, h->cpu, h->gpu);
+		if (!h->sound) ui_text(2, 12, UI_GREY, "no sound (no DSP firmware)");
+		ui_text(2, 13, UI_GREY, "C:\\LEVELS\\%s", h->level);
+		ui_text(27, 13, UI_GREY, "START menu");
+	}
+	ui_end();
+}

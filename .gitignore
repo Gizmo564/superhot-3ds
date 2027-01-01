@@ -1,0 +1,22 @@
+# everything made from the game's files stays off the repository
+romfs/
+build/
+cia/
+art/
+source/anim.h
+source/font.h
+source/gametext.h
+source/glyphs.h
+source/pyramid.h
+source/words.h
+*.3dsx
+*.cia
+*.elf
+*.smdh
+*.flag
+*.log
+*.mp4
+*.png
+*.zip
+__pycache__/
+.DS_Store

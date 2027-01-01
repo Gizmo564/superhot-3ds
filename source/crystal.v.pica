@@ -1,0 +1,118 @@
+; enemies: dark red glass that changes as you move (the same sum as crystal() in world.c)
+.fvec mvp[4], eye, light ; viewer (mm) and light direction, both in the enemy's own space
+.fvec legl, legr ; cos, sin, lift of each leg's turn under the body
+.fvec blend ; how far between the two poses
+.fvec shine ; x: extra white gloss, 0 or 1
+.constf k(0.0, 1.0, 0.00787402, 0.5)
+.constf mix(0.3, 0.7, 2.0, 0.0)
+.constf deep(0.37, 0.0, 0.09, 0.0)
+.constf range(0.43, 0.02, -0.07, 0.0)
+.constf rim(1.0, 0.27, 0.16, 0.0)
+.constf glint(1.0, 0.75, 0.47, 0.0)
+.constf tw(0.001, 1.0, 2.857143, 10.0)
+.constf tw2(0.5, 1.111111, 0.0, 0.0)
+.out outpos position
+.out outclr color
+.alias posa v0
+.alias nrma v1
+.alias posb v2
+.alias nrmb v3
+.proc main
+	; ease between the two stored poses
+	mov r0, posb
+	add r0, r0, -posa
+	mul r0, blend.xxxx, r0
+	add r0, r0, posa
+	; turn the legs: all of it below the knees, none above the hips (twist() in world.c)
+	mul r4, tw.xxxx, r0            ; metres
+	add r2, tw.yyyy, -r4.yyyy
+	mul r2, tw.zzzz, r2
+	max r2, k.xxxx, r2
+	min r2, k.yyyy, r2             ; how much of the turn this height takes
+	mul r3, tw.wwww, r4.xxxx
+	add r3, tw2.xxxx, r3
+	max r3, k.xxxx, r3
+	min r3, k.yyyy, r3             ; 0 left leg, 1 right
+	mul r5, legl.xxxx, r0
+	mul r6, legl.yyyy, r0.zyxw
+	mov r7, r0
+	add r7.x, r5, r6
+	add r7.z, r5, -r6
+	mul r5, legr.xxxx, r0
+	mul r6, legr.yyyy, r0.zyxw
+	mov r8, r0
+	add r8.x, r5, r6
+	add r8.z, r5, -r6
+	add r8, r8, -r7
+	mul r8, r3, r8
+	add r7, r7, r8
+	add r7, r7, -r0
+	mul r7, r2, r7
+	add r0, r0, r7
+	mov r5, legl
+	mov r6, legr
+	add r6, r6, -r5
+	mul r6, r3, r6
+	add r5, r5, r6                 ; .z = lift of the nearer foot
+	mul r6, tw2.yyyy, r4.yyyy
+	add r6, k.yyyy, -r6
+	max r6, k.xxxx, r6
+	min r6, k.yyyy, r6             ; feet rise, knees stay
+	mul r5, r6, r5.zzzz
+	add r0.y, r0, r5
+	mov r1, nrmb
+	add r1, r1, -nrma
+	mul r1, blend.xxxx, r1
+	add r1, r1, nrma
+	mul r1.xyz, k.zzzz, r1         ; normal
+	mov r0.w, k.yyyy
+	dp4 outpos.x, mvp[0], r0
+	dp4 outpos.y, mvp[1], r0
+	dp4 outpos.z, mvp[2], r0
+	dp4 outpos.w, mvp[3], r0
+	add r2.xyz, eye, -r0           ; to the viewer
+	dp3 r3, r2, r2
+	rsq r3, r3.xxxx
+	mul r2.xyz, r3.xxxx, r2
+	dp3 r4, r1, r2                 ; normal . view
+	dp3 r5, light, r1              ; normal . light
+	dp3 r6, light, r2              ; view . light
+
+	mul r7, r4, r5                 ; glint = (light mirrored . view)^8
+	add r7, r7, r7
+	add r7, r7, -r6
+	max r7, k.xxxx, r7
+	mul r7, r7, r7
+	mul r7, r7, r7
+	mul r7, r7, r7
+
+	max r4, r4, -r4                ; face-on amount
+	min r4, k.yyyy, r4
+	add r8, k.yyyy, -r4            ; 1 - face
+	mul r9, r8, r8                 ; edge
+
+	mul r5, k.wwww, r5             ; lit = 0.5 + 0.5 n.l
+	add r5, k.wwww, r5
+	mul r10.xyz, range, r5.xxxx
+	add r10.xyz, deep, r10
+	mul r11, mix.xxxx, r8
+	add r11, mix.yyyy, r11
+	mul r10.xyz, r11.xxxx, r10
+
+	mov r12.xyz, rim
+	add r12.xyz, r12, -r10
+	mul r12.xyz, r9.xxxx, r12
+	add r10.xyz, r10, r12
+	mul r12.xyz, glint, r7.xxxx
+	add r10.xyz, r10, r12
+	mul r13, r9, r9                ; with better shine: a white sheen on the edges and in the glint
+	mul r13, mix.xxxx, r13
+	add r13, r13, r7
+	mul r13, shine.xxxx, r13
+	add r10.xyz, r10, r13.xxxx
+	min r10.xyz, k.yyyy, r10
+
+	mov outclr.xyz, r10
+	mov outclr.w, k.yyyy
+	end
+.end

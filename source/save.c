@@ -31,6 +31,7 @@ void saves_load(const char *path, int level_count) {
 		if (slots[i].level < 0 || slots[i].level >= level_count) slots[i].level = 0;
 }
 
+void saves_move(const char *path) { snprintf(where, sizeof where, "%s", path); saves_write(); }
 void saves_write(void) {
 	File file = {MAGIC, slot_now, {slots[0], slots[1], slots[2]}};
 	FILE *f = fopen(where, "wb");

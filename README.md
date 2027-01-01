@@ -6,4 +6,4 @@ run the converters in `tools/` against your own copy to make `romfs/` and the ge
 
 ## Builds
 
-`sh release.sh X.Y.Z` builds the 3DS and Faithful versions; CHANGES.md lists how they differ.
+`sh release.sh X.Y.Z` builds the Faithful version; CHANGES.md lists what changed.

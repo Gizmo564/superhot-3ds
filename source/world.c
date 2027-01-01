@@ -251,7 +251,7 @@ float time_scale_target(float walk_speed, float turn_dps) {
 
 typedef struct { bool alive, present, struck; float p[3], yaw, t, cool, vy, side, side_time, blend, appear, warn, leg[2], step[2], from_leg[2]; int clip; uint32_t from; int weapon, hurt, string; float stun, stun_len; bool floating, entering; float in[3]; } Enemy; // entering: still behind its portal
 #define CLINKS 3 // pieces of each broken enemy that are heard landing
-typedef struct { bool live, mine, heard; float p[3], v[3], from[3], life, fade; } Bullet; // fade: trail time left after it stops
+typedef struct { bool live, mine, heard; float p[3], v[3], from[3], life, fade; int by; } Bullet; // fade: trail time left after it stops
 typedef struct { float c[3], v[3], axis[3], spin, delay, life; } Piece;
 typedef struct { float life, t, pos[3], yaw, at[3], dir[3]; Pose pose; Piece piece[MAX_SHARDS]; float clink[CLINKS], land[CLINKS][3]; int serial; } Burst;
 
@@ -262,6 +262,13 @@ static int nspawn, mode, next_burst;
 static Enemy enemy[MAX_SPAWNS];
 static int turn_of[MAX_SPAWNS], turns, turn_now; // who comes in which turn
 static int level_weapon[MAX_SPAWNS], level_nitems;
+static float level_spread[MAX_SPAWNS]; // Enemy spread: 1 is the prefab's
+// AIArchetypeSelector, and what the spawner's settings forbid or ask for
+enum { AI_OFFENSIVE, AI_BRAWLER, AI_DEFENSIVE, AI_CAMPER, AI_CAMPER_BRAWLER, AI_CAMPER_OFFENSIVE, AI_IDLE };
+enum { AI_NO_PICKUP = 1, AI_STAND_SHOOT = 2 };
+#define MAX_CAMPS 32
+static int level_ai[MAX_SPAWNS], level_flags[MAX_SPAWNS], ncamps, camp_of[MAX_SPAWNS];
+static float camp[MAX_CAMPS][3];
 static float level_pace[MAX_SPAWNS]; // how fast each handles his weapon (the Faithful build uses it)
 static struct { int kind; float p[3]; } level_item[MAX_ITEMS];
 static bool gated = true;
@@ -445,6 +452,7 @@ int game_target(const float eye[3], const float fw[3]) {
 	return best;
 }
 
+static Enemy *aimed_at(const float *eye, const float *fw, float reach);
 bool game_take(const float eye[3], const float fw[3]) {
 	int i = game_target(eye, fw);
 	if (i < 0 || hit || challenge == CH_KATANA || challenge == CH_HANDS) return false;
@@ -458,6 +466,24 @@ bool game_take(const float eye[3], const float fw[3]) {
 	me.raise = 1; me.swing = -1; me.anim = -1; held_for = 0; cool = 0.15f;
 	time_shift(0.2f, 0.5f);
 	it->live = false;
+	emit(SND_PICKUP, eye);
+	return true;
+}
+
+bool game_snatch(const float eye[3], const float fw[3]) {
+	int k = me.held;
+	if (hit || challenge == CH_KATANA || challenge == CH_HANDS || !(k == IT_FIST || (is_gun(k) && me.ammo <= 0))) return false;
+	Enemy *e = aimed_at(eye, fw, 1.9f);
+	if (!e || e->weapon == IT_FIST) return false;
+	if (k != IT_FIST) { // the empty gun drops
+		float p[3] = {eye[0] + fw[0] * 0.4f, eye[1] - 0.4f, eye[2] + fw[2] * 0.4f};
+		add_item(k, me.ammo, p);
+	}
+	me.held = e->weapon; me.ammo = rounds(e->weapon);
+	me.raise = 1; me.swing = -1; me.anim = -1; held_for = 0; cool = 0.15f;
+	e->weapon = IT_FIST;
+	e->stun = e->stun_len = 1.0f;
+	time_shift(0.2f, 0.5f);
 	emit(SND_PICKUP, eye);
 	return true;
 }
@@ -739,6 +765,7 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 	bool cage = false, later = false;
 	char line[128], word[32];
 	memset(level_weapon, 0, sizeof level_weapon);
+	ncamps = 0;
 	level_nitems = 0;
 	*give = IT_FIST;
 	long begin = ftell(f);
@@ -747,7 +774,8 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 		while (fgets(line, sizeof line, f)) {
 			int wave, k;
 			float p[3];
-			if (sscanf(line, "item %31s %f %f %f", word, &p[0], &p[1], &p[2]) == 4) {
+			if (ncamps < MAX_CAMPS && sscanf(line, "camp %f %f %f", &p[0], &p[1], &p[2]) == 3) memcpy(camp[ncamps++], p, sizeof p);
+			else if (sscanf(line, "item %31s %f %f %f", word, &p[0], &p[1], &p[2]) == 4) {
 				k = weapon_named(word);
 				if (k < 0 || (k == IT_BOTTLE || k == IT_VASE) != glass || level_nitems >= MAX_LAID) continue;
 				level_item[level_nitems].kind = k;
@@ -760,9 +788,12 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 			else if (sscanf(line, "give %31s", word) == 1 && (k = weapon_named(word)) >= 0) *give = k;
 			else if (sscanf(line, "enemy %d %31s", &wave, word) == 2 && nfoes < MAX_SPAWNS) {
 				k = weapon_named(word);
-				float pace = 1;
-				sscanf(line, "enemy %*d %*s %*f %*f %*f %*f %f", &pace);
+				float pace = 1, wide = 1;
+				int ai = AI_OFFENSIVE, flags = 0;
+				sscanf(line, "enemy %*d %*s %*f %*f %*f %*f %f %f %d %d", &pace, &wide, &ai, &flags);
+				level_ai[nfoes] = ai; level_flags[nfoes] = flags;
 				level_pace[nfoes] = pace;
+				level_spread[nfoes] = wide;
 				level_weapon[nfoes++] = k < 0 ? IT_FIST : k;
 			}
 		}
@@ -813,6 +844,7 @@ void game_reset(int foes) {
 	memset(bullet, 0, sizeof bullet);
 	memset(bursts, 0, sizeof bursts);
 	memset(item, 0, sizeof item);
+	memset(camp_of, -1, sizeof camp_of);
 	memset(chip, 0, sizeof chip);
 	memset(flash, 0, sizeof flash);
 	memset(pane_gone, 0, sizeof pane_gone);
@@ -936,11 +968,12 @@ static void to_world(const float *pos, float yaw, const float *l, float *out) {
 	out[2] = pos[2] - s * l[0] + c * l[2];
 }
 
+static int shooter; // which enemy is firing
 static void fire(const float *from, const float *dir, float speed, bool mine) {
 	for (int i = 0; i < MAX_BULLETS; i++)
 		if (!bullet[i].live) {
 			bullet[i] = (Bullet){true, mine, false, {from[0], from[1], from[2]}, {dir[0] * speed, dir[1] * speed, dir[2] * speed},
-			                     {from[0], from[1], from[2]}, 8};
+			                     {from[0], from[1], from[2]}, 8, 0, mine ? -1 : shooter};
 			return;
 		}
 }
@@ -1005,6 +1038,7 @@ static int word_at(float t) {
 	return fmodf(t - 2.65f, 2) < 1 ? 1 : 2;
 }
 
+bool game_won(void) { return ending >= 0; } // from the last enemy on, no more story words
 int game_ending(void) { return ending < 0 || taken >= 0 ? 0 : word_at(ending); }
 float game_taken(void) { return taken; }
 const float *game_prize(void) { return prize; } // for tests
@@ -1017,22 +1051,45 @@ bool game_grab(const float feet[3], const float look[3]) {
 	return true;
 }
 
+#define PRIZE_BREAK 1.2f // seconds its pieces fly
+// one lit triangle of the pyramid, turned, moved out by "by" and dropped by "drop"
+static Vtx *prize_face(Vtx *v, const float w[3][3]) {
+	float e1[3], e2[3], nm[3];
+	sub(e1, w[1], w[0]); sub(e2, w[2], w[0]); cross(nm, e1, e2);
+	float len = sqrtf(dot(nm, nm)) + 1e-9f;
+	// black, with each side lit differently so the shape reads: a thing you can take
+	uint8_t g = 10 + 105 * fmaxf(0, 0.75f * nm[0] + 0.55f * nm[1] + 0.37f * nm[2]) / len;
+	for (int k = 0; k < 3; k++) *v++ = (Vtx){w[k][0], w[k][1], w[k][2], g, g, g, 255};
+	return v;
+}
+
 static Vtx *prize_vertices(Vtx *v) {
-	if (ending < ENDING_WAIT || taken >= 0) return v;
+	if (ending < ENDING_WAIT || taken >= PRIZE_BREAK) return v;
 	float a = ending * 1.2f, c = cosf(a), s = sinf(a), bob = 0.05f * sinf(ending * 2.5f);
 	for (unsigned n = 0; n + 2 < sizeof PYRAMID / sizeof PYRAMID[0]; n += 3) {
-		float w[3][3], e1[3], e2[3], nm[3];
+		float w[3][3];
 		for (int k = 0; k < 3; k++) {
 			const float *m = PYRAMID[n + k];
 			w[k][0] = prize[0] + c * m[0] + s * m[2];
 			w[k][1] = prize[1] + bob + m[1];
 			w[k][2] = prize[2] - s * m[0] + c * m[2];
 		}
-		sub(e1, w[1], w[0]); sub(e2, w[2], w[0]); cross(nm, e1, e2);
-		float len = sqrtf(dot(nm, nm)) + 1e-9f;
-		// black, with each side lit differently so the shape reads: a thing you can take
-		uint8_t g = 10 + 105 * fmaxf(0, 0.75f * nm[0] + 0.55f * nm[1] + 0.37f * nm[2]) / len;
-		for (int k = 0; k < 3; k++) *v++ = (Vtx){w[k][0], w[k][1], w[k][2], g, g, g, 255};
+		if (taken < 0) { v = prize_face(v, w); continue; }
+		for (int q = 0; q < 4; q++) { // broken: each side in four, flying apart and falling
+			float t[3][3], mid[3] = {0}, out[3];
+			for (int k = 0; k < 3; k++)
+				for (int x = 0; x < 3; x++) {
+					float ab = (w[k][x] + w[(k + 1) % 3][x]) / 2, ca = (w[k][x] + w[(k + 2) % 3][x]) / 2;
+					t[k][x] = q < 3 ? (k == 0 ? w[q][x] : k == 1 ? (w[q][x] + w[(q + 1) % 3][x]) / 2 : (w[q][x] + w[(q + 2) % 3][x]) / 2) : (k == 0 ? ab : k == 1 ? (w[1][x] + w[2][x]) / 2 : (w[2][x] + w[0][x]) / 2);
+				}
+			for (int x = 0; x < 3; x++) mid[x] = (t[0][x] + t[1][x] + t[2][x]) / 3, out[x] = mid[x] - prize[x];
+			float len = sqrtf(dot(out, out)) + 1e-6f, shrink = 1 - taken / PRIZE_BREAK;
+			for (int k = 0; k < 3; k++) {
+				for (int x = 0; x < 3; x++) t[k][x] = mid[x] + (t[k][x] - mid[x]) * shrink + out[x] / len * taken * 1.4f;
+				t[k][1] -= 1.5f * taken * taken;
+			}
+			v = prize_face(v, t);
+		}
 	}
 	return v;
 }
@@ -1157,7 +1214,13 @@ static void enemy_fire(Enemy *e, const float *you) {
 	for (int k = 0; k < 3; k++) d[k] /= len;
 	float flat = hypotf(d[0], d[2]);
 	d[0] = fx * flat; d[2] = fz * flat;
-	if (FOE_AIM_WOBBLE > 0) { spread(d, FOE_AIM_WOBBLE / fmaxf(len, 1), w); memcpy(d, w, sizeof w); }
+	if (FOE_AIM_WOBBLE > 0) { // PejAiController: a point inside a sphere of Spread * 0.3, and 0.1 * Spread low
+		int i = e - enemy;
+		float wide = mode == FOES_LEVEL && level_spread[i] > 0 ? level_spread[i] : 1;
+		d[1] -= 0.1f * wide / fmaxf(len, 1);
+		spread(d, FOE_AIM_WOBBLE * wide / fmaxf(len, 1), w); memcpy(d, w, sizeof w);
+	}
+	shooter = e - enemy;
 	if (e->weapon == IT_SHOTGUN) {
 		for (int n = 0; n < FOE_PELLETS; n++) { spread(d, FOE_PELLET_SPREAD, w); fire(from, w, FOE_BULLET, false); }
 		emit(SND_SHOTGUN, from);
@@ -1177,6 +1240,30 @@ static void enemy_fire(Enemy *e, const float *you) {
 	} else if (is_gun(e->weapon)) { fire(from, d, FOE_BULLET, false); emit(SND_FOE_SHOT, from); }
 	else return;
 	muzzle(from);
+}
+
+static bool friend_in_way(const Enemy *e, const float *feet) {
+	float x = feet[0] - e->p[0], z = feet[2] - e->p[2], len = hypotf(x, z) + 1e-6f;
+	for (int j = 0; j < nspawn; j++) {
+		const Enemy *o = &enemy[j];
+		if (o == e || !o->alive || !o->present || o->entering) continue;
+		float ox = o->p[0] - e->p[0], oz = o->p[2] - e->p[2], along = (ox * x + oz * z) / len;
+		if (along > 0 && along < len && fabsf(ox * z - oz * x) / len < 0.4f && fabsf(o->p[1] - e->p[1]) < 1.5f) return true;
+	}
+	return false;
+}
+
+static const float *camp_for(const Enemy *e, int i) {
+	if (camp_of[i] < 0) {
+		float best = 15;
+		for (int c = 0; c < ncamps; c++) {
+			bool taken = false;
+			for (int j = 0; j < nspawn; j++) taken |= camp_of[j] == c;
+			float d = hypotf(camp[c][0] - e->p[0], camp[c][2] - e->p[2]);
+			if (!taken && d < best && fabsf(camp[c][1] - e->p[1]) < 2) best = d, camp_of[i] = c;
+		}
+	}
+	return camp_of[i] < 0 ? NULL : camp[camp_of[i]];
 }
 
 static void think(Enemy *e, int i, float dt, const float *feet, float eye, const float *look) {
@@ -1227,12 +1314,23 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		return;
 	}
 
+	int ai = AI_OFFENSIVE, flags = 0;
+#ifdef FAITHFUL
+	if (mode == FOES_LEVEL) ai = level_ai[i], flags = level_flags[i];
+	if (ai == AI_IDLE) { // StandStillAction: watches you, and that is all he ever does
+		e->yaw = atan2f(-dx, -dz);
+		set_clip(e, CLIP_IDLE);
+		return;
+	}
+#endif
 	Item *want = NULL;
-	if (e->weapon == IT_FIST) {
-		float nearest = dist;
+	if (e->weapon == IT_FIST && !(flags & AI_NO_PICKUP)) {
+		// who goes for what: a brawler only for a melee weapon at his feet, campers and the careful for anything
+		bool brawler = ai == AI_BRAWLER || ai == AI_CAMPER_BRAWLER;
+		float nearest = brawler ? (dist > 1.5f ? 1.5f : 0) : ai == AI_DEFENSIVE || ai == AI_CAMPER ? 12 : dist;
 		for (int n = 0; n < MAX_ITEMS; n++) {
 			Item *it = &item[n];
-			if (!it->live || !(is_gun(it->kind) || it->kind == IT_BAT) || dot(it->v, it->v) > 9 || fabsf(it->p[1] - e->p[1]) > 1.2f) continue;
+			if (!it->live || !(is_gun(it->kind) || it->kind == IT_BAT) || (brawler && is_gun(it->kind)) || dot(it->v, it->v) > 9 || fabsf(it->p[1] - e->p[1]) > 1.2f) continue;
 			float d = hypotf(it->p[0] - e->p[0], it->p[2] - e->p[2]);
 			if (d < nearest) { nearest = d; want = it; }
 		}
@@ -1245,13 +1343,22 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 	float reach = e->weapon == IT_SHOTGUN ? 4.0f : e->weapon == IT_RIFLE ? 6.0f : ranged ? 5.0f : e->weapon == IT_KATANA ? 1.4f : sharp(e->weapon) ? 1.3f : 1.1f;
 	if (!ranged) reach = fmaxf(reach, FOE_MELEE);
 #ifdef FAITHFUL
+	bool post = ranged && !want && (ai == AI_CAMPER || ai == AI_CAMPER_OFFENSIVE);
+	if (post) { // to his post first, and he does not leave it
+		const float *c = camp_for(e, i);
+		if (c && hypotf(c[0] - e->p[0], c[2] - e->p[2]) > 0.3f) {
+			float x = c[0] - e->p[0], z = c[2] - e->p[2], d = hypotf(x, z), step = fminf(d, FOE_RUN * dt), ox = e->p[0], oz = e->p[2];
+			world_move(e->p, x / d * step, z / d * step);
+			if (hypotf(e->p[0] - ox, e->p[2] - oz) > step * 0.4f) { e->yaw = atan2f(-x, -z); set_clip(e, CLIP_RUN); return; }
+		}
+	}
 	if (ranged && !want) { // aims, fires as often as the gun allows, and keeps coming until he is near enough
 		if (!sight || dist > FOE_SIGHT) e->warn = 0;
 		else {
 			bool facing_you = fabsf(wrap_angle(atan2f(-dx, -dz) - e->yaw)) < 0.25f;
 			e->yaw = atan2f(-dx, -dz);
 			e->warn = fminf(FOE_ALERT, e->warn + dt * pace);
-			if (e->cool <= 0 && facing_you && e->warn >= FOE_ALERT) {
+			if (e->cool <= 0 && facing_you && e->warn >= FOE_ALERT && !friend_in_way(e, feet)) {
 				enemy_fire(e, you);
 				e->cool = e->weapon == IT_SHOTGUN ? FOE_SHOTGUN_WAIT : FOE_PISTOL_WAIT;
 				if (e->weapon == IT_RIFLE) {
@@ -1259,8 +1366,18 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 					e->cool = e->string ? FOE_RIFLE_WAIT : FOE_RIFLE_REST;
 				}
 			}
-			if (dist <= FOE_KEEP) { set_clip(e, CLIP_AIM); return; }
+			if (ai == AI_DEFENSIVE && dist < 5) world_move(e->p, -dx / dist * FOE_RUN * dt, -dz / dist * FOE_RUN * dt);
+			if (post || (flags & AI_STAND_SHOOT) || dist <= FOE_KEEP) { set_clip(e, CLIP_AIM); return; }
 		}
+		if (post) { set_clip(e, CLIP_IDLE); return; } // waits there for you to show yourself
+	}
+	// an unarmed camper or defender will not rush you while you are looking at him
+	if (!ranged && !want && (ai == AI_DEFENSIVE || ai == AI_CAMPER) && sight && dist < 4 && dist > 1.2f &&
+	    -(dx * look[0] + dz * look[2]) / (dist * (hypotf(look[0], look[2]) + 1e-6f)) > SEE_COS) {
+		e->yaw = atan2f(-dx, -dz);
+		if (dist < 2) world_move(e->p, -dx / dist * FOE_WALK * dt, -dz / dist * FOE_WALK * dt);
+		set_clip(e, CLIP_IDLE);
+		return;
 	}
 	if (ranged) reach = -1; // the standing-still shooting below is the 3DS version's
 #endif
@@ -1272,7 +1389,7 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		float seen = -(dx * look[0] + dz * look[2]) / (dist * (hypotf(look[0], look[2]) + 1e-6f));
 		if (seen > SEE_COS) e->warn = FOE_ALERT;
 		else if (e->cool <= 0) e->warn = fminf(FOE_ALERT, e->warn + dt * pace); // on top of the usual pause
-		if (e->cool <= 0 && facing_you && (!ranged || e->warn >= FOE_ALERT)) {
+		if (e->cool <= 0 && facing_you && (!ranged || (e->warn >= FOE_ALERT && !friend_in_way(e, feet)))) {
 			set_clip(e, ranged ? CLIP_SHOOT : CLIP_PUNCH);
 			e->t = 0; e->struck = false;
 			e->cool = M->clip[e->clip].length + (!ranged ? 0.5f : e->weapon == IT_PISTOL ? 2.0f : 2.8f);
@@ -1400,6 +1517,7 @@ static bool meet_bullet(const float *p, float dt) {
 }
 
 void game_update(float dt, float rdt, const float feet[3], float eye, const float look[3]) {
+	if (taken == 0) emit(SND_SHATTER, prize), emit(SND_CRUSH, prize);
 	if (taken >= 0) taken += rdt;
 	else if (ending >= 0) { // in real time, however slowly the world is going
 		int before = word_at(ending), now = word_at(ending += rdt);
@@ -1471,6 +1589,16 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 				b->live = false;
 				memcpy(stop, p, 12);
 			}
+			if (!b->mine && b->live) // a stray one breaks whoever else is in the way
+				for (int j = 0; j < nspawn; j++) {
+					Enemy *e = &enemy[j];
+					if (j != b->by && e->alive && e->present && e->appear >= 1 && !e->entering && p[1] > e->p[1] && p[1] < e->p[1] + 1.9f && hypotf(p[0] - e->p[0], p[2] - e->p[2]) < 0.35f) {
+						shatter(e, b->v, p);
+						b->live = false;
+						memcpy(stop, p, 12);
+						break;
+					}
+				}
 		}
 		for (int k = 0; k < 3; k++) b->p[k] += b->v[k] * dt;
 		b->life -= dt;

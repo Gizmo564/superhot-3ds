@@ -71,6 +71,8 @@ int flash_burst(Vtx *out, const float c[3], const float right[3], const float up
 
 int game_ending(void);      // after the last enemy: 1 while SUPER shows, 2 while HOT shows, else 0
 float game_taken(void);
+bool game_won(void);
+bool game_snatch(const float eye[3], const float fw[3]); // take the weapon out of an enemy's hand
 const float *game_prize(void);     // seconds since the pyramid was grabbed, or -1
 bool game_grab(const float feet[3], const float look[3]); // true if that took the pyramid
 bool world_init(const float *tris, uint32_t ntris, uint32_t door_first); // 9 floats per triangle

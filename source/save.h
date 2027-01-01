@@ -13,6 +13,7 @@ extern int slot_now;
 
 void saves_load(const char *path, int level_count); // also takes over the single save of older versions
 void saves_write(void);
+void saves_move(const char *path); // keep what is loaded, in another file
 void save_level(int level);     // you are now on this level
 void save_cleared(int level);
 bool save_has_cleared(int slot, int level);

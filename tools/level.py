@@ -60,6 +60,7 @@ class Scene:
         found = glob.glob(ASSETS + '/Scenes/**/%s.unity' % glob.escape(name), recursive=True)
         if not found:
             sys.exit('no scene called ' + name)
+        self.scene_name = name
         self.guid = guid_map()
         self.docs = {}                  # id -> (class id, text), in file order
         for d in re.split(r'^--- !u!', open(found[0], errors='ignore').read(), flags=re.M)[1:]:
@@ -226,6 +227,56 @@ def pane_points(sc, go):
         return P
 
 
+# Things the general simplifier ruins, in the two tower scenes: they get their own shape and their own
+# triangles, outside the level's budget.
+CARE = ('TowerCorridor', 'TowerTop3')
+FIXED = {}                                      # id of a part's triangle list -> the list (kept alive)
+
+
+def spindle(P, sides=10, segments=5):
+    """A straight round thing along any axis (the hanging muscle cables): rings that follow its width,
+    every other corner pulled in so the ridges draw as separate strands."""
+    mid = P.mean(0)
+    axis = np.linalg.svd(P - mid, full_matrices=False)[2]
+    a, u, v = axis[0], axis[1], axis[2]
+    t = (P - mid) @ a
+    r = np.linalg.norm(P - mid - np.outer(t, a), axis=1)
+    cuts = np.linspace(t.min(), t.max(), segments + 1)
+    half = (cuts[1] - cuts[0]) / 2
+    V, F = [], []
+    for k, x in enumerate(cuts):
+        near = abs(t - x) <= half
+        wide = np.percentile(r[near], 90) if near.any() else 0.05
+        for q in range(sides):
+            ang = 2 * np.pi * q / sides
+            V.append(mid + a * x + (u * np.cos(ang) + v * np.sin(ang)) * wide * (1 if q % 2 == 0 else 0.72))
+        if k:
+            for q in range(sides):
+                i, j = (k - 1) * sides + q, (k - 1) * sides + (q + 1) % sides
+                F += [(i, j, j + sides), (i, j + sides, i + sides)]
+    V, F = np.array(V), np.array(F)
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    out = V[F].mean(1) - mid
+    out -= np.outer(out @ a, a)
+    if (n * out).sum() < 0:
+        F = F[:, ::-1]
+    return V, F
+
+
+def careful(name, P, F):
+    """The part's own stand-in, or None to simplify it like everything else."""
+    if 'muscle-cable' in name:
+        return spindle(P)
+    if 'Amiga monitor' in name:                 # already light
+        return P, F
+    if 'konsoleta-pulpit' in name:              # the control desks and their screens
+        Q, G = weld(P, F, 0.012)
+        if len(G) > 450:
+            Q, G = fast_simplification.simplify(Q.astype(np.float32), G.astype(np.int32), target_count=450, agg=3)
+        return Q.astype(np.float64), G.astype(np.int64)
+    return None
+
+
 def geometry(sc, moving, panes=(), gone=(), only=None):
     """Every drawn mesh as (positions, triangles, mover index or -1, glows), in game space."""
     parts, skipped = [], {}
@@ -277,6 +328,11 @@ def geometry(sc, moving, panes=(), gone=(), only=None):
         mats = re.findall(r'guid: (\w+)', renderer.split('m_Materials:')[1].split('m_StaticBatch')[0])
         glows = any('white emission' in sc.asset(g) for g in mats)
         mover = pane_of.get(go, next((mover_of[g] for g in sc.chain(go) if g in mover_of), -1))
+        if sc.scene_name in CARE and mover < 0:
+            own = careful(sc.name(go), P, F)
+            if own is not None:
+                P, F = own
+                FIXED[id(F)] = F
         parts.append((P, F, mover, glows))
     return parts, skipped
 
@@ -361,6 +417,10 @@ def reduce(P, F, cap, ladder=(1, 2, 4)):
 
 def simplify(parts, budget):
     """Shares the budget out by surface area, so dense little props give up the most."""
+    kept = [part for part in parts if id(part[1]) in FIXED]
+    if kept:
+        share = max(budget - sum(len(F) for _, F, _, _ in kept) // 2, budget // 2)
+        return simplify([part for part in parts if id(part[1]) not in FIXED], share) + kept
     if sum(len(F) for _, F, _, _ in parts) <= budget:
         return parts
     welded = []
@@ -489,6 +549,13 @@ def spawners(sc, called):
     return out
 
 
+SWITCHED_ON = ('CageFight', 'hallOfFame')
+
+
+def camps(sc):
+    return [sc.place(go)[0] for _, s, go, _ in sc.scripts() if s == 'PejAiCampingPoint']
+
+
 def enemies(sc, fields, code):
     listed, called = waves(sc, fields, code)
     initers = {go: b for _, s, go, b in sc.scripts() if s == 'PejAiIniter'}
@@ -528,17 +595,24 @@ def enemies(sc, fields, code):
         # how fast he handles his weapon, where the spawner's settings say so
         m = re.search(r'  weaponSpeedMultiplier: ([\d.]+)', init)
         pace = float(m.group(1)) if m and 'overrideWeaponSpeedMultiplier: 1' in init else 1.0
+        m = re.search(r'  spread: ([\d.]+)', init)
+        wide = float(m.group(1)) if m and 'overrideSpread: 1' in init else 1.0
+        m = re.search(r'  AIArchetype: (\d+)', init)
+        ai = int(m.group(1)) if m else 0
+        if ai == 6 and sc.scene_name in SWITCHED_ON:    # the level's script makes its idlers offensive later
+            ai = 0
+        flags = ('DontAllowWeaponPickup: 1' in init) + 2 * ('standStillWhileShooting: 1' in init)
         if sender is not None:
-            templates[sender].append((weapon, pace))
+            templates[sender].append((weapon, pace, wide, ai, flags))
             continue
         pos, yaw = sc.place(go)
-        out.append(((wave, 0), weapon, pos, yaw, pace))
+        out.append(((wave, 0), weapon, pos, yaw, pace, wide, ai, flags))
     for go, points, count, most in senders:
         wave = next((called[g] for g in sc.chain(go) if g in called), 0)
         for n in range(count if templates[go] else 0):
             pos, yaw = sc.place(points[n % len(points)])
-            weapon, pace = templates[go][n % len(templates[go])]
-            out.append(((wave, 1 + n // max(1, most)), weapon, pos, yaw, pace))
+            weapon, pace, wide, ai, flags = templates[go][n % len(templates[go])]
+            out.append(((wave, 1 + n // max(1, most)), weapon, pos, yaw, pace, wide, ai, flags))
     order = sorted({e[0] for e in out})
     out = [(order.index(e[0]), *e[1:]) for e in out]
     if left:
@@ -634,7 +708,7 @@ def convert(name, out, bake=True):
     foes = enemies(sc, fields, code)
     with open(out + '/spawns.bin', 'wb') as o:
         o.write(struct.pack('<I', len(foes)))
-        for wave, _, pos, facing, _ in foes:
+        for wave, _, pos, facing, *_ in foes:
             o.write(struct.pack('<I4f', wave, *pos, facing))
     kept = lights[:MAX_LIGHTS]
     with open(out + '/lights.bin', 'wb') as o:
@@ -647,8 +721,10 @@ def convert(name, out, bake=True):
         o.write('start %.3f %.3f %.3f %.3f\n' % (*start, yaw))
         if give:
             o.write('give %s\n' % kind_of(sc.asset(give.group(1))))
-        for wave, weapon, pos, facing, pace in foes:
-            o.write('enemy %d %s %.3f %.3f %.3f %.3f %.2f\n' % (wave, weapon, *pos, facing, pace))
+        for wave, weapon, pos, facing, pace, wide, ai, flags in foes:
+            o.write('enemy %d %s %.3f %.3f %.3f %.3f %.2f %.2f %d %d\n' % (wave, weapon, *pos, facing, pace, wide, ai, flags))
+        for pos in camps(sc):
+            o.write('camp %.3f %.3f %.3f\n' % tuple(pos))
         for kind, pos, obj in lying:
             o.write('item %s %.3f %.3f %.3f %s\n' % (kind, *pos, obj))
         for go, move in moving:

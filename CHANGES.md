@@ -1,3 +1,16 @@
+# 0.14.0 (Faithful only from here on)
+
+- Enemies now have the game's AI types. Campers hold their post, idle ones only watch, brawlers take melee weapons
+  only, defensive ones keep their distance, and spawners that forbid picking up are obeyed.
+- Each enemy scatters his shots by the game's Spread setting.
+- You can take a weapon straight out of an enemy's hand (empty-handed or with an empty gun, within 1.9 m).
+- Enemy bullets break other enemies, and an enemy holds fire while another is in the line. The second part was asked
+  for; no such rule was found in the game's code.
+- The pyramid breaks apart when taken, shot or hit.
+- Story words stay up for the game's time (they stayed twice as long), and none appear after the last enemy.
+- The cables and control desks of the last two levels are no longer crushed by the simplifier.
+- One build, with the original icon. A missing Faithful save is filled from the old 3DS-tuned one.
+
 # The two builds
 
 `sh release.sh X.Y.Z` makes both. They have their own title IDs, icons, settings and save files, so both can be installed.

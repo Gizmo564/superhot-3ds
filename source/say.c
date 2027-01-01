@@ -62,7 +62,7 @@ const char *say_step(float rdt, float dt, int standing) {
 		} else if (op == 's') {
 			if (word) break; // the last line has not finished
 			snprintf(queue, sizeof queue, "%s", steps[at].text);
-			each = steps[at].t * 2;
+			each = steps[at].t;
 			word = take(strtok(queue, "|"));
 			say_new = word != NULL;
 		} else { // 'g' game time, 'r' real time

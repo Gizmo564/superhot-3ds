@@ -23,7 +23,7 @@
 #include "crt.h"
 #include "ui.h"
 
-#define VERSION "0.13.0"
+#define VERSION "0.14.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -279,6 +279,13 @@ static void load_names(void) {
 	}
 	fclose(f);
 	saves_load(SAVE, level_count);
+	FILE *own = fopen(SAVE, "rb");
+	if (own) fclose(own);
+	else if ((own = fopen("sdmc:/superhot3ds.sav", "rb"))) { // carry the other version's progress over, once
+		fclose(own);
+		saves_load("sdmc:/superhot3ds.sav", level_count);
+		saves_move(SAVE);
+	}
 	saved_level = slots[slot_now].level;
 }
 static void save_progress(int at) {
@@ -1334,6 +1341,7 @@ int main(void) {
 				}
 			}
 			if ((use || take) && game_grab(feet, aim)) use = take = false;
+			if ((use || take) && game_snatch(head, fw)) use = take = false;
 			if (take) game_take(head, fw);
 			if (toss) game_throw(head, fw);
 			if (use) game_attack(head, fw), trigger = true;
@@ -1395,7 +1403,7 @@ int main(void) {
 			if (replaying >= 0) { // the two words over the run, turn and turn about
 				if (!game_ending()) nover += say_vertices(dyn + ndyn + nover, (int)(replaying / 0.6f) & 1 ? "/HOT" : "\\SUPER", unit);
 			} else if (!nover) nover = crosshair(dyn + ndyn);
-			if (word && !game_ending() && game_taken() < 0) nover += say_vertices(dyn + ndyn + nover, word, unit);
+			if (word && !game_won()) nover += say_vertices(dyn + ndyn + nover, word, unit);
 			if (set.vignette) nover += vignette(dyn + ndyn + nover, unit);
 			nover += screen_effects(dyn + ndyn + nover, unit);
 		}

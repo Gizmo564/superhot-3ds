@@ -1,3 +1,9 @@
+# 0.19.0
+
+- An animated splash plays at startup; A, B or START skips it. Make it with tools/intro.py (from your own layer
+  images, not in the repository) and run tools/music.sh again for its sound.
+- The Jump setting has its description.
+
 # 0.18.0
 
 - Fixed enemies losing their torsos past about 7 m (broken since 0.15.0): tools/aimwalk.py read the reduced-detail

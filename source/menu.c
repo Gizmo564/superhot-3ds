@@ -121,7 +121,7 @@ static const Row input_rows[] = {
 	{"Look speed", &set.look, 6, SPEED, 0, "Gyro and Y A X B"},
 	{"Circle Pad dead zone", &set.pad, 3, DEAD, 0, "How far to push before moving"},
 	{"Trigger", &set.lefty, 2, HANDS, 0, "The other trigger throws"},
-	{"Jump", &set.jump, 4, JUMPS, 0, NULL},
+	{"Jump", &set.jump, 4, JUMPS, 0, "Which button jumps"},
 	RUN("Restart level", DO_RESTART, "Start this level over"),
 	RUN("Quit to piOS", DO_MENU, "Leave the level for the menu"),
 };

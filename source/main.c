@@ -21,9 +21,10 @@
 #include "menu.h"
 #include "story.h"
 #include "crt.h"
+#include "splash.h"
 #include "ui.h"
 
-#define VERSION "0.18.0"
+#define VERSION "0.19.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -1245,6 +1246,7 @@ int main(void) {
 
 	HIDUSER_EnableGyroscope();
 	HIDUSER_GetGyroscopeRawToDpsCoefficient(&dpsPerRaw);
+	splash_play();
 	calibration_screen();
 
 	float eye = PLAYER_EYE_DEFAULT, start[3] = {0, 0, 0};

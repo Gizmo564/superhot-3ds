@@ -1,3 +1,7 @@
+# 1.0.2
+
+- The body swap now sees through the bars in 30GATE and 05SUBWAY. Version 1.0.0 fixed this in one level only.
+
 # 1.0.1
 
 - The animated HOME Menu banner is in branding/banner-animated/. The game itself is unchanged.

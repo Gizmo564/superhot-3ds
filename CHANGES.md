@@ -1,3 +1,9 @@
+# 1.0.4
+
+- 27OFFICE was running the endless mode's script. It now runs the story's, so its words appear. The enemies are the
+  same.
+- The converter picks the flow script the story asks for, not the first one in the scene.
+
 # 1.0.3
 
 - The body swap is where the game has it: 25FALL to 31LOBBY and 32CORE, and everywhere in endless play. It is no

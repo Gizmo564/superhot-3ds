@@ -611,11 +611,24 @@ def chunked(V, F, shade):
 
 
 # ---- what the level script does ----
+def story_flow(scene):
+    """The flow control the story's first visit asks for (GameData.txt), if it names one."""
+    game = open(ASSETS + '/Resources/GameData.txt', encoding='utf-8-sig').read()
+    for m in re.finditer(r'<Level\b([^>]*?)/?>', game[game.index('<Story>'):game.index('</Story>')]):
+        attr = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', m.group(1)))
+        if attr['scene'] == scene:
+            return attr.get('flowControl')
+
+
 def flow(sc):
     """The level's own flow-control script: its fields in the scene and its code."""
-    for _, script, _, b in sc.scripts():
+    want = story_flow(sc.scene_name)
+    for _, script, go, b in sc.scripts():
         path = '%s/%s.cs' % (CODE, script)
         if 'FlowControl' in script and script not in ('LevelFlowControl', 'FadingFlowControl') and os.path.exists(path):
+            # LevelSetup switches on the child named after the story's flowControl, otherwise the active one runs
+            if want and sc.name(go) != want:
+                continue
             return script, b, open(path, errors='ignore').read()
     warnings.append('no level script found')
     return None, '', ''

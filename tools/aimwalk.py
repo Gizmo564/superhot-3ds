@@ -26,7 +26,7 @@ counts = struct.unpack_from('<%dI' % levels, g, 8)
 at, lods = 8 + 4 * levels, []
 for n in counts:
     lods.append(np.frombuffer(g, V, nframes * n, at).reshape(nframes, n))
-    at += nframes * n * 8
+    at += nframes * n * V.itemsize
 
 
 def blend(frames):

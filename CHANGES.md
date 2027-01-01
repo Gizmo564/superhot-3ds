@@ -1,3 +1,14 @@
+# 0.18.0
+
+- Fixed enemies losing their torsos past about 7 m (broken since 0.15.0): tools/aimwalk.py read the reduced-detail
+  models from the wrong offset.
+- 06JUMP: the car that drives in now runs you over, as in the game. Jump while running at it. The kill box is the
+  game's own, with 26 cm taken off the top. Run tools/level.py for bunnyJump again if you rebuild romfs.
+- A level started from the menu with no scene before it now flies in through the short tunnel.
+- Every menu entry and setting except Jump has a one-line description on the bottom screen.
+- Run tools/music.sh again for the new tunnelshort track.
+- START no longer pauses while the loading card is up (the card drew over the pause menu).
+
 # 0.17.0
 
 - You can jump: 5.75 force and the level's heavy gravity from the game, with its slow motion while you hold the button in the air.

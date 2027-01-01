@@ -228,6 +228,22 @@ def drive(sc, assets):
     return go, float(span), keys
 
 
+def crash_box(sc, go):
+    """What kills you on a driving vehicle: the box collider on its rigidbody (crashOnCollision, CrashPlayer),
+    as (hinge x, z, then lows and highs) where the vehicle stops. Call after drive()."""
+    for _, script, g, b in sc.scripts():
+        if script == 'crashOnCollision' and go in sc.chain(g) and 'CrashPlayer: 1' in b:
+            for d in sc.docs.values():
+                if d[0] == 65 and 'm_GameObject: {fileID: %s}' % g in d[1] and 'm_Enabled: 1' in d[1]:
+                    c, size = vec(d[1], 'm_Center'), np.array(vec(d[1], 'm_Size'))
+                    M = sc.world(sc.transform(g))
+                    p = np.array([(M @ np.append(np.array(c) + size / 2 * np.array([i, j, k]), 1))[:3] * MIRROR
+                                  for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)])
+                    hinge = sc.place(go)[0]
+                    return [hinge[0], hinge[2], *p.min(0), *p.max(0)]
+    return None
+
+
 def departing(sc):
     """Things that set off by themselves as the level starts and do not come back: trains."""
     out = set()
@@ -794,6 +810,9 @@ def convert(name, out, bake=True):
         for k in driving:
             o.write('drive %d %.3f %s\n' % (sum((D == j).any() for j in range(k)), run[1],
                                             ' '.join('%.2f %.2f %.3f' % key for key in run[2])))
+        box = crash_box(sc, run[0]) if driving and sc.scene_name == 'bunnyJump' else None  # TirAlley's truck: not checked yet
+        if box:
+            o.write('crash %s\n' % ' '.join('%.3f' % v for v in box))
         for go, move in moving:
             o.write('mover %s %g\n' % (sc.name(go), move['rotateY']))
         if any(move.get('world') for _, move in moving):

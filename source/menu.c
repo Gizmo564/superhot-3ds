@@ -96,25 +96,34 @@ static const char *const JUMPS[] = {"D-PAD UP", "B", "TOUCH", "AUTO-HOP"};
 static const char *const CROSS[] = {"CROSS", "DOT", "OFF"};
 static const char *const TINT[] = {"none", "warm", "cool", "green", "amber"};
 
+// what each modifier does, in the order of MODS
+static const char *const MOD_NOTES[MOD_COUNT] = {
+	"Body swap is always allowed", "Looking around does not move time", "Standing still stops time fully", "Time creeps faster when still",
+	"Guns hold a single bullet", "You cannot pick anything up", "You cannot pick up guns", "You can only pick up guns",
+	"One punch kills", "Anything you throw kills", "Guns only work thrown", "Stuns last half as long",
+	"Stuns last twice as long", "Takes five punches, not three", "No punching or grabbing enemies", "Enemy bullets fly faster",
+	"You walk a little faster", "Katana only", "Dying sends you to the menu", "Show a level timer",
+	"Timer counts real time", "Nothing can kill you", "Your ammo never runs down", "Time is held near a standstill",
+	"Enemies at half speed", "Enemies at one and a half speed"};
 // ---- settings pages ----
 typedef struct { const char *label; int *value; int count; const char *const *names; int action; const char *note; } Row;
 #define ONOFF_ROW(label, field, note) {label, &set.field, 2, ONOFF, 0, note}
-#define RUN(label, action) {label, NULL, 0, NULL, action, NULL}
+#define RUN(label, action, note) {label, NULL, 0, NULL, action, note}
 enum { SHOW_README = 100, SHOW_CREDITS, TYPE_CODE, NEEDS_RESTART = 200 };
 #define MOD_ROW(m) {NULL, &set.mod[m], 2, ONOFF, NEEDS_RESTART, NULL} // labelled from MODS
 
 static const Row input_rows[] = {
-	RUN("Resume", DO_RESUME),
-	ONOFF_ROW("Gyro look", gyro, NULL),
-	RUN("Recalibrate gyro", DO_CALIBRATE),
-	{"Gyro turning", &set.turnflip, 2, FLIP, 0, NULL},
-	{"Gyro tilt", &set.tiltflip, 2, FLIP, 0, NULL},
+	RUN("Resume", DO_RESUME, "Back to the level"),
+	ONOFF_ROW("Gyro look", gyro, "Move the 3DS to look around"),
+	RUN("Recalibrate gyro", DO_CALIBRATE, "Set it down flat and still first"),
+	{"Gyro turning", &set.turnflip, 2, FLIP, 0, "Flip left and right"},
+	{"Gyro tilt", &set.tiltflip, 2, FLIP, 0, "Flip up and down"},
 	{"Look speed", &set.look, 6, SPEED, 0, "Gyro and Y A X B"},
-	{"Circle Pad dead zone", &set.pad, 3, DEAD, 0, NULL},
+	{"Circle Pad dead zone", &set.pad, 3, DEAD, 0, "How far to push before moving"},
 	{"Trigger", &set.lefty, 2, HANDS, 0, "The other trigger throws"},
 	{"Jump", &set.jump, 4, JUMPS, 0, NULL},
-	RUN("Restart level", DO_RESTART),
-	RUN("Quit to piOS", DO_MENU),
+	RUN("Restart level", DO_RESTART, "Start this level over"),
+	RUN("Quit to piOS", DO_MENU, "Leave the level for the menu"),
 };
 static const char *const UNMUTE[] = {"ON", "OFF"};
 static const Row play_rows[] = {
@@ -129,46 +138,46 @@ static const Row play_rows[] = {
 #ifndef FAITHFUL // the Faithful build keeps the story's rule
 	{"Body swap", &set.swap, 3, SWAP, 0, "L+R on the enemy you aim at"},
 #endif
-	RUN("Restart level", DO_RESTART),
+	RUN("Restart level", DO_RESTART, "Start this level over"),
 };
 static const Row gfx_rows[] = {
 	ONOFF_ROW("Lighter 3D", lite3d, "In 3D, skip corners, bloom, AA"),
 	ONOFF_ROW("Anti-aliasing", aa, "Heavy: smoother edges"),
 	ONOFF_ROW("Sharp 2D (800 wide)", hires, "Only with 3D off, not with AA"),
 	ONOFF_ROW("Corner shading", corners, "Heavy: 4x the level triangles"),
-	ONOFF_ROW("Enemy shadows", shadows, NULL),
-	ONOFF_ROW("Glass shine", shine, NULL),
-	ONOFF_ROW("Bouncing shards", bounce, NULL),
-	ONOFF_ROW("Muzzle flash", muzzle, NULL),
-	ONOFF_ROW("Bloom", bloom, NULL),
-	ONOFF_ROW("Glowing insides", glow, NULL),
-	ONOFF_ROW("Distance haze", haze, NULL),
-	ONOFF_ROW("Vignette", vignette, NULL),
-	{"Crosshair", &set.cross, 3, CROSS, 0, NULL},
-	ONOFF_ROW("Scanlines", scan, NULL),
-	ONOFF_ROW("Film grain", grain, NULL),
-	{"Colour tint", &set.tint, 5, TINT, 0, NULL},
+	ONOFF_ROW("Enemy shadows", shadows, "Soft shadow under each enemy"),
+	ONOFF_ROW("Glass shine", shine, "Glints on the crystal enemies"),
+	ONOFF_ROW("Bouncing shards", bounce, "Broken pieces bounce on landing"),
+	ONOFF_ROW("Muzzle flash", muzzle, "Flash when a gun fires"),
+	ONOFF_ROW("Bloom", bloom, "Soft glow around lights"),
+	ONOFF_ROW("Glowing insides", glow, "Broken pieces glow inside"),
+	ONOFF_ROW("Distance haze", haze, "Fades far things"),
+	ONOFF_ROW("Vignette", vignette, "Darker screen edges"),
+	{"Crosshair", &set.cross, 3, CROSS, 0, "Cross, dot or none"},
+	ONOFF_ROW("Scanlines", scan, "Old monitor lines"),
+	ONOFF_ROW("Film grain", grain, "Faint moving noise"),
+	{"Colour tint", &set.tint, 5, TINT, 0, "Tint the whole picture"},
 	ONOFF_ROW("Full-detail enemies", detail, "Heavy: no far-away models"),
-	ONOFF_ROW("Show frame rate", fps, NULL),
+	ONOFF_ROW("Show frame rate", fps, "Frames per second on screen"),
 };
 static const char *const VOL[] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"};
 static const Row audio_rows[] = {
-	{"Volume", &set.volume, 11, VOL, 0, NULL},
-	ONOFF_ROW("Slow with time", slow, NULL),
-	{"Word sounds", &set.mute_words, 2, UNMUTE, 0, NULL},
+	{"Volume", &set.volume, 11, VOL, 0, "Overall loudness"},
+	ONOFF_ROW("Slow with time", slow, "Sounds slow down with time"),
+	{"Word sounds", &set.mute_words, 2, UNMUTE, 0, "The spoken SUPER and HOT"},
 };
 static const Row test_rows[] = {
 	{"Enter a command", NULL, 0, NULL, TYPE_CODE, typed},
 	MOD_ROW(CHEAT_GOD), MOD_ROW(CHEAT_AMMO), MOD_ROW(CHEAT_PAUSE), MOD_ROW(CHEAT_SLOWFOES), MOD_ROW(CHEAT_FASTFOES),
-	{"Start holding", &set.weapon, IT_VASE + 2, ITEMS, NEEDS_RESTART, NULL},
-	{"Enemies", &set.foes, FOES_COUNT, FOES, NEEDS_RESTART, NULL},
+	{"Start holding", &set.weapon, IT_VASE + 2, ITEMS, NEEDS_RESTART, "Begin the level with this item"},
+	{"Enemies", &set.foes, FOES_COUNT, FOES, NEEDS_RESTART, "How the enemies behave"},
 	{"Weapons laid out", &set.layout, 2, ONOFF, NEEDS_RESTART, "One of each, in front of you"},
-	{"Endless ammo", &set.endless, 2, ONOFF, 0, NULL},
-	RUN("Restart level", DO_RESTART),
-	RUN("Skip to next level", DO_NEXT),
-	RUN("Stress test (40s)", DO_STRESS),
+	{"Endless ammo", &set.endless, 2, ONOFF, 0, "Guns never empty"},
+	RUN("Restart level", DO_RESTART, "Start this level over"),
+	RUN("Skip to next level", DO_NEXT, "Jump ahead one level"),
+	RUN("Stress test (40s)", DO_STRESS, "Measures frame rate, saves report"),
 };
-static const Row file_rows[] = {RUN("readme.txt", SHOW_README), RUN("credits.exe", SHOW_CREDITS)};
+static const Row file_rows[] = {RUN("readme.txt", SHOW_README, "About the game"), RUN("credits.exe", SHOW_CREDITS, "Who made it")};
 #define N(a) (int)(sizeof a / sizeof *a)
 static const struct { const char *name; const Row *row; int n; } pages[] = {
 	{"INPUT", input_rows, N(input_rows)}, {"PLAY", play_rows, N(play_rows)}, {"GFX", gfx_rows, N(gfx_rows)}, {"AUDIO", audio_rows, N(audio_rows)},
@@ -182,9 +191,9 @@ static bool dirty, restart_due;
 static void draw_readme(void) {
 	ui_frame("readme.txt");
 	ui_team(22);
-	ui_center(8, UI_GREY, GT_0);
-	ui_center(10, UI_WHITE, GT_1);
-	ui_center(11, UI_GREY, "Released on 25th of February 2016");
+	ui_center(7, UI_GREY, GT_0);
+	ui_center(9, UI_WHITE, GT_1);
+	ui_center(10, UI_GREY, "Released on 25th of February 2016");
 }
 static void draw_credits(void) {
 	ui_frame("credits.exe");
@@ -223,7 +232,9 @@ static void draw_pause(void) {
 	if (top_row > 0) ui_text(38, 3, UI_GREY, "^");
 	if (top_row + SHOWN < pages[page].n) ui_text(38, 2 + SHOWN, UI_GREY, "v");
 	ui_rule(11);
-	if (r[sel].note) ui_text(2, 12, UI_GREY, "%s", r[sel].note);
+	const char *note = r[sel].label ? r[sel].note : MOD_NOTES[r[sel].value - set.mod];
+	if (r[sel].action == TYPE_CODE && !typed[0]) note = "Type a modifier name, or off";
+	if (note) ui_text(2, 12, UI_GREY, "%s", note);
 	ui_text(2, 13, UI_GREY, "L/R page  A change  START back");
 	ui_end();
 }
@@ -283,6 +294,8 @@ static const struct { const char *name, *type; } files[] = {
 	{"superhot.exe", "--FILE->"}, {"LEVELS", ">FOLDER<"}, {"SAVES", ">FOLDER<"}, {"SETTINGS", ">FOLDER<"}, {"readme.txt", "--FILE->"},
 	{"credits.exe", "--FILE->"}, {"quit.exe", "--FILE->"}, {"rocket.exe", "--FILE->"}};
 enum { F_PLAY, F_LEVELS, F_SAVES, F_SETTINGS, F_README, F_CREDITS, F_QUIT, F_ROCKET };
+static const char *const FILE_NOTES[] = {"Start or continue the story", "Play any level you have opened",
+	"Your save files", "Controls, play, graphics, sound", "About the game", "Who made it", "Close the game"};
 static int pick, open_file, code, frame, level_pick;
 static bool rocket, in_settings, menu_dirty;
 
@@ -334,6 +347,7 @@ static void draw_main(void) {
 		}
 		if (erasing) ui_text(2, 11, UI_WHITE, "X again erases slot%d.sav", slot_pick + 1);
 	} else draw_readme();
+	if (!open_file && pick < F_ROCKET) ui_text(2, 12, UI_GREY, "%s", FILE_NOTES[pick]);
 	ui_text(2, 13, UI_GREY, open_file == F_LEVELS + 1 ? "A play  B back  L/R jump" : open_file == F_SAVES + 1 ? "A use  X erase  B back" : open_file ? "B back" : "A open");
 	ui_end();
 }

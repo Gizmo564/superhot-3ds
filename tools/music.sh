@@ -10,6 +10,7 @@ S=../ExportedProject/Assets/Resources/sounds/source
 make_track() { out=$1; shift; ffmpeg -v error "$@" -ac 2 -ar 22050 -f s16le - | ../build/music romfs/snd/$out; }
 make_track tunnelin -i $S/R_Tunnel_4.ogg -i $S/MorphStart.ogg -filter_complex \
   '[1]adelay=6000:all=1[b];[0][b]amix=inputs=2:duration=longest:normalize=0,atrim=0:8'
+make_track tunnelshort -i $S/R_Tunnel_4S.ogg -af 'atrim=0:2,afade=t=out:st=1.4:d=0.6'
 make_track tunnelout -i $S/R_Tunnel_6.ogg -af 'atrim=0:4.5,afade=t=out:st=3:d=1.5'
 # subway and alley: the hum swells, two glitches around the red box, then the disconnect
 for n in 4 1; do

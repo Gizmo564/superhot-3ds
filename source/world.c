@@ -292,6 +292,7 @@ static struct { int kind, model; float p[3]; } level_item[MAX_ITEMS];
 static struct { bool here, used; int model; float p[3]; } secret; // the terminal
 static bool gated = true;
 static int ride = -1;          // which moving part is the subway train
+static float car_lo[3], car_hi[3], car_hinge[2]; // its box where it was built, and what it turns about
 #define DRIVE_KEYS 9
 static float drive_span, drive_key[DRIVE_KEYS][3]; // a vehicle pulling up: x, z and turn still to go (span 0: none)
 static bool headshot;          // the last room: only a shot to the head is allowed
@@ -865,7 +866,7 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 	memset(level_weapon, 0, sizeof level_weapon);
 	ncamps = 0;
 	ride = -1;
-	drive_span = 0;
+	drive_span = 0; car_lo[0] = car_hi[0] = 0;
 	headshot = false; nag = NULL;
 	level_nitems = 0;
 	secret.here = secret.used = false;
@@ -893,6 +894,7 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 			else if (!strncmp(line, "script ", 7)) // TeleportPower: only these three scripts of ours
 				swap_story = strstr(line, "TheyAreYourTools") || strstr(line, "CezaryFall") || strstr(line, "TowerTop");
 			else if (sscanf(line, "ride %d", &ride) == 1) continue;
+		else if (sscanf(line, "crash %f %f %f %f %f %f %f %f", car_hinge, car_hinge + 1, car_lo, car_lo + 1, car_lo + 2, car_hi, car_hi + 1, car_hi + 2) == 8) continue;
 			else if (!strncmp(line, "drive ", 6)) {
 				char *s = line + 6;
 				ride = strtol(s, &s, 10);
@@ -1819,6 +1821,19 @@ const char *game_hint(void) { // once a fight, after your first kill: where to g
 	return fhint[fstage];
 }
 
+// crashOnCollision (CrashPlayer): the box collider on a vehicle's rigidbody kills while it is still driving.
+// CAR_GRACE takes a little off the top of it: at full size only one 20 ms slice of timing gets over the car.
+#define CAR_GRACE 0.26f
+static bool run_over(const float *feet) {
+	if (drive_span <= 0 || ride_time >= drive_span || car_hi[0] <= car_lo[0]) return false;
+	float off[3];
+	game_ride(off);
+	float qx = feet[0] - off[0] - car_hinge[0], qz = feet[2] - off[1] - car_hinge[1], s = sinf(off[2]), c = cosf(off[2]);
+	float x = car_hinge[0] + c * qx - s * qz, z = car_hinge[1] + s * qx + c * qz; // where you are, in the car's own frame
+	return x > car_lo[0] - RADIUS && x < car_hi[0] + RADIUS && z > car_lo[2] - RADIUS && z < car_hi[2] + RADIUS &&
+	       feet[1] < car_hi[1] - CAR_GRACE && feet[1] + 1.7f > car_lo[1];
+}
+
 // Bullet.HandleCollision: two bullets that meet destroy each other, unless one weapon fired both
 static bool meet_bullet(const Bullet *b, const float *p, float dt) {
 	for (int i = 0; i < MAX_BULLETS; i++) {
@@ -1895,6 +1910,7 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 	}
 	if (MOD(ONEBULL) && is_gun(me.held) && me.ammo > 1) me.ammo = 1;
 	ride_time += dt;
+	if (run_over(feet) && !immortal && !CHEAT(GOD)) hit = true;
 	if (finale && !hit && mode != FOES_OFF) finale_update(dt > 0 ? dt : 0, feet);
 	update_items(dt, feet);
 	swap_wait -= dt;

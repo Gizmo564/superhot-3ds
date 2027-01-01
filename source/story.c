@@ -84,13 +84,14 @@ static void run(Line *l, float dt) {
 
 // the game's fly through its ASCII tunnel: a piece of its recording, along its own curve
 #define CELLS (64 * 24)
-static bool draw_tunnel(float time, bool out) {
+static bool draw_tunnel(float time, const char *way) { // "in", "out", or "short" (INTERtunnelsIn)
+	bool out = !strcmp(way, "out"), brief = !strcmp(way, "short");
 	static u8 frame[CELLS];
-	float length = out ? 3 : 6, p = fminf(1, time / length);
+	float length = out ? 3 : brief ? 1 : 6, p = fminf(1, time / length);
 	// the curves are Unity's: ends 0 and 1, with these slopes
-	float m0 = out ? 2 : 0.04f, m1 = out ? 0 : 2, p2 = p * p, p3 = p2 * p;
+	float m0 = out ? 2 : brief ? 0.5196f : 0.04f, m1 = out ? 0 : brief ? 1.3605f : 2, p2 = p * p, p3 = p2 * p;
 	float along = (p3 - 2 * p2 + p) * m0 + (3 * p2 - 2 * p3) + (p3 - p2) * m1;
-	float at = out ? 0.9f * 1546 - 1547 * (0.9f - 0.588f) * along : 1547 * (0.565f + (0.89f - 0.565f) * along);
+	float at = out ? 0.9f * 1546 - 1547 * (0.9f - 0.588f) * along : brief ? 1547 * (0.588f + (0.731f - 0.588f) * along) : 1547 * (0.565f + (0.89f - 0.565f) * along);
 	if (!tunnel) tunnel = fopen("romfs:/story/tunnel.bin", "rb");
 	if (!tunnel) return true;
 	fseek(tunnel, ((int)at - 874) * CELLS, SEEK_SET);
@@ -140,7 +141,7 @@ static void next(void) {
 			}
 		}
 		if (letter == 'D') music_start("credits");
-		else if (letter == 'H') music_start(strcmp(arg, "out") ? "tunnelin" : "tunnelout");
+		else if (letter == 'H') music_start(!strcmp(arg, "out") ? "tunnelout" : !strcmp(arg, "short") ? "tunnelshort" : "tunnelin");
 		else music_stop();
 		cmd = letter;
 		if (letter == 'T' || letter == 'M' || letter == 'P' || letter == 'R') say(letter, arg);
@@ -153,9 +154,7 @@ static void next(void) {
 	}
 }
 
-static bool play(const char *path) {
-	free(script);
-	script = load(path);
+static bool play_script(void) {
 	if (!script) return false;
 	at = script;
 	nsaid = 0;
@@ -164,6 +163,18 @@ static bool play(const char *path) {
 	refused = 0;
 	next();
 	return true;
+}
+static bool play(const char *path) {
+	free(script);
+	script = load(path);
+	return play_script();
+}
+
+// what a level launched from the menu flies in through, when no scene leads into it
+bool story_tunnel(void) {
+	free(script);
+	script = strdup("H short\n");
+	return play_script();
 }
 
 static bool scene(const char *folder, int level) {
@@ -300,7 +311,7 @@ int story_step(u32 down, float dt) {
 	if (refused > 0 && !chat) refused = 0;
 	ui_begin(GFX_TOP);
 	if (cmd == 'H') {
-		on = draw_tunnel(t, !strcmp(arg, "out")) || (t > 0.5f && (down & KEY_A));
+		on = draw_tunnel(t, arg) || (t > 0.5f && (down & KEY_A));
 		if (on) { if (tunnel) fclose(tunnel), tunnel = NULL; }
 		small = "A to skip";
 	} else if (cmd == 'D') {

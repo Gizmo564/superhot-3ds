@@ -23,7 +23,7 @@
 #include "crt.h"
 #include "ui.h"
 
-#define VERSION "0.17.0"
+#define VERSION "0.18.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -1302,7 +1302,7 @@ int main(void) {
 			if (r == DO_CALIBRATE) calibration_screen(), main_open();
 			if (r == DO_START) {
 				at = PLAYING, restart = true, stage = menu_level, loaded = -1, save_progress(stage);
-				if (story_open(stage)) { at = STORY; continue; } // what the game says before this level
+				if (story_open(stage) || story_tunnel()) { at = STORY; continue; } // what the game says before this level
 			}
 			if (r == DO_STRESS) at = PLAYING, memset(stats, 0, sizeof stats), stressT = 0, stage = CAGE_STAGE;
 			gfxFlushBuffers();
@@ -1322,7 +1322,7 @@ int main(void) {
 			if (r == DO_STRESS) memset(stats, 0, sizeof stats), stressT = 0, stage = CAGE_STAGE, restart = true;
 			if (r == DO_NEXT) onward = true;
 			if (r == DO_MENU) { at = AT_MENU; main_open(); continue; }
-		} else if ((down & KEY_START) && stressT < 0 && bye < 0) {
+		} else if ((down & KEY_START) && stressT < 0 && bye < 0 && crt <= 0) { // the loading card draws over the menu
 			at = PAUSED;
 			wasPaused = true;
 			pause_open();

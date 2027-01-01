@@ -293,25 +293,70 @@ def area(P, F):
     return np.linalg.norm(np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]]), axis=1).sum() / 2
 
 
-def reduce(P, F, cap):
-    """About cap triangles, without the object changing its outline much."""
+def lathe(P):
+    """An upright round thing (bottle, keg, barrel, post): rings that keep its width, shoulder and neck."""
+    lo, hi = P.min(0), P.max(0)
+    x, h, z = hi - lo
+    wide_side = max(x, z)
+    if not (0.15 <= h <= 2.5 and 0.5 * wide_side <= h <= 8 * wide_side and wide_side < 1.15 * min(x, z)):
+        return None
+    mid = (lo + hi) / 2
+    r = np.hypot(P[:, 0] - mid[0], P[:, 2] - mid[2])
+    if r.max() > 0.56 * wide_side:                           # a box's corners stick out further than a circle
+        return None
+    wide = P[r >= 0.8 * r.max(), 1].max()                    # the shoulder
+    neck = wide + 0.3 * (hi[1] - wide)
+    above = P[:, 1] > neck + 0.01 * h
+    thin = r[above].max() if above.any() else r.max()
+    rings = [(lo[1], r.max()), (wide, r.max()), (neck, thin), (hi[1], thin)]
+    n = 6 if wide_side < 0.3 else 10
+    a = np.arange(n) * 2 * np.pi / n
+    V = np.array([(mid[0] + q * np.cos(t), y, mid[2] + q * np.sin(t)) for y, q in rings for t in a])
+    F = [t for k in range(3) if rings[k + 1][0] - rings[k][0] > 0.005 or abs(rings[k + 1][1] - rings[k][1]) > 0.005
+         for i in range(n) for j in [(i + 1) % n]
+         for t in ([k*n+i, k*n+n+i, k*n+n+j], [k*n+i, k*n+n+j, k*n+j])]
+    F += [[3*n, 3*n + i + 1, 3*n + i] for i in range(1, n - 1)]    # the top
+    return V, np.array(F)
+
+
+def reduce(P, F, cap, ladder=(1, 2, 4)):
+    """About cap triangles, without the object changing its outline or its surface much.
+    A round or thin thing may take up to four times its share rather than turn into shards."""
     if len(F) <= cap:
         return P, F
+    round_one = lathe(P)
+    if round_one and len(F) > len(round_one[1]) and cap < 2 * len(round_one[1]):
+        return round_one
     lo, hi = P.min(0), P.max(0)
     size = (hi - lo).max()
-    Q, G = fast_simplification.simplify(P.astype(np.float32), F.astype(np.int32), target_count=int(cap), agg=5)
-    if len(G) and len(G) <= 1.5 * cap and np.abs(np.r_[Q.min(0) - lo, Q.max(0) - hi]).max() < max(0.1, size * 0.1):
-        return Q.astype(np.float64), G.astype(np.int64)
-    best = (P, F)
+    surface = area(P, F)
+    if size >= 2 and len(F) <= 150:            # walls and pillars: moving one corner shows
+        return P, F
+    slack = min(max(0.1, size * 0.1), 0.2)
+
+    def good(Q, G):
+        return (len(G) and np.abs(np.r_[Q.min(0) - lo, Q.max(0) - hi]).max() < slack
+                and 0.75 * surface <= area(Q, G) <= 1.25 * surface)
+
+    for more in ladder:
+        if len(F) <= 1.5 * cap * more:
+            return P, F
+        Q, G = fast_simplification.simplify(P.astype(np.float32), F.astype(np.int32), target_count=int(cap * more), agg=5)
+        if len(G) <= 1.5 * cap * more and good(Q, G):
+            return Q.astype(np.float64), G.astype(np.int64)
+    best = rough = (P, F)
     for k in (64, 32, 16, 10, 6, 4, 3):        # coarser and coarser grids
         Q, G = weld(P, F, max(size / k, 1e-3))
-        if len(G) and len(G) < len(best[1]):
+        if len(G) and len(G) < len(rough[1]):
+            rough = (Q, G)
+        if len(G) and len(G) < len(best[1]) and good(Q, G):
             best = (Q, G)
-        if len(best[1]) <= 1.5 * cap:
+        if len(best[1]) <= 6 * cap:
             return best
-    if size < 3:                               # a small stubborn thing: its bounding box will do
+    x, y, z = hi - lo                          # a small, dense, stubborn thing (radiator fins) can be its bounding
+    if size < 1 or (size < 3 and surface >= 2 * (x*y + y*z + z*x)):   # box; an open frame must not be: it would shut a way
         return np.array([np.where(np.array(c) < 0, lo, hi) for c in CUBE_P]), np.array(CUBE_F)
-    return best
+    return rough if len(best[1]) > 8 * cap and good(*rough) else best     # big and stubborn: a rough copy will do
 
 
 def simplify(parts, budget):
@@ -326,15 +371,24 @@ def simplify(parts, budget):
     n = np.array([len(F) for _, F, _, _ in welded])
     a = np.array([area(P, F) for P, F, _, _ in welded])
     floor = np.minimum(n, 8)
-    low, high = 0.0, 1e7
-    for _ in range(60):
-        mid = (low + high) / 2
-        if np.clip(a * mid, floor, n).sum() > budget:
-            high = mid
-        else:
-            low = mid
-    caps = np.clip(a * low, floor, n)
-    return [(*reduce(P, F, int(cap)), mover, glows) for (P, F, mover, glows), cap in zip(welded, caps)]
+    share, tries = budget, []
+    for ladder in ((1, 2, 4), (1, 2, 4), (1, 2, 4), (1, 2), (1, 2), (1,)):   # ask for less, then allow less
+        low, high = 0.0, 1e7
+        for _ in range(60):
+            mid = (low + high) / 2
+            if np.clip(a * mid, floor, n).sum() > share:
+                high = mid
+            else:
+                low = mid
+        caps = np.clip(a * low, floor, n)
+        out = [(*reduce(P, F, int(cap), ladder), mover, glows) for (P, F, mover, glows), cap in zip(welded, caps)]
+        total = sum(len(F) for _, F, _, _ in out)
+        tries.append((total, out))
+        if 0.9 * budget <= total <= 1.15 * budget:
+            break
+        share *= budget / total
+    fits = [t for t in tries if t[0] <= 1.15 * budget]
+    return (max(fits, key=lambda t: t[0]) if fits else min(tries, key=lambda t: t[0]))[1]
 
 
 def merge(parts):
@@ -601,7 +655,7 @@ def convert(name, out, bake=True):
     if bake:
         with tempfile.TemporaryDirectory() as tmp:         # baked corner shading: level_ao.bin
             subprocess.run(['gcc', '-O2', '-I' + PORT + '/source', PORT + '/tools/ao.c', PORT + '/source/world.c',
-                            PORT + '/source/sound.c', '-lm', '-o', tmp + '/ao'], check=True, stderr=subprocess.DEVNULL)
+                            PORT + '/source/sound.c', PORT + '/source/nav.c', '-lm', '-o', tmp + '/ao'], check=True, stderr=subprocess.DEVNULL)
             # 0.45 m is what CageFight uses; bigger levels start coarser so the bake stays short
             surface = area(V, static)
             first = 0.45 if surface <= 14000 else 1.5 if surface <= 20000 else 4.0

@@ -20,3 +20,4 @@ source/words.h
 *.zip
 __pycache__/
 .DS_Store
+build-faithful/

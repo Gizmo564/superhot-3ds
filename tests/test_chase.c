@@ -1,5 +1,10 @@
 // Every level in turn: data loads, you and the enemies have floor, the waves all come, and the pyramid can be taken.
 // gcc -O2 -Wall -Isource tests/test_levels.c source/world.c source/sound.c -lm -o /tmp/test_levels && /tmp/test_levels romfs
+#ifdef FAITHFUL
+#define NEAR 11 // gunmen stop at 10 m
+#else
+#define NEAR 8
+#endif
 #include "world.h"
 #include <math.h>
 #include <stdlib.h>
@@ -87,7 +92,7 @@ int main(int argc, char **argv) {
 		for (int i = 0; i < MAX_SPAWNS; i++) {
 			if (!game_enemy(i, &pose, p, &yaw, &appear)) continue;
 			total++;
-			near += hypotf(p[0] - start[0], p[2] - start[2]) < 8 && fabsf(p[1] - start[1]) < 2.5f;
+			near += hypotf(p[0] - start[0], p[2] - start[2]) < NEAR && fabsf(p[1] - start[1]) < 2.5f;
 		}
 		printf("%2d %-16s %d of %d reach him\n", level, name, near, total);
 		free(tris);

@@ -1,3 +1,4 @@
+#include "tune.h"
 #include "gametext.h"
 #include "menu.h"
 #include <stddef.h>
@@ -6,7 +7,6 @@
 #include "ui.h"
 #include "world.h"
 
-#define CFG "sdmc:/superhot3ds.cfg"
 #define CFG_VERSION 2
 static const Settings defaults = {CFG_VERSION, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, IT_COUNT, FOES_LEVEL, 0, 0, 0};
 Settings set;

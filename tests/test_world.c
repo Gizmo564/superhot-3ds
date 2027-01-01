@@ -215,7 +215,11 @@ int main(int argc, char **argv) {
 			while (secs < 30 && !(heard() >> SND_FOE_SHOT & 1)) { game_update(1.0f / 60, 1.0f / 60, feet, eye, look); secs += 1.0f / 60; }
 			t[behind] = secs;
 		}
+#ifdef FAITHFUL // the PC game has no such pause
+		CHECK(t[1] < t[0] + 0.1f, "first shot at %.2f s seen, %.2f s from behind", t[0], t[1]);
+#else
 		CHECK(t[1] > t[0] + 1.0f, "first shot at %.2f s seen, %.2f s from behind", t[0], t[1]);
+#endif
 	}
 
 	{ // no jumps when the animation changes: every step between updates is small

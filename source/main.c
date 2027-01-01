@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "tune.h"
 #include "vshader_shbin.h"
 #include "crystal_shbin.h"
 #include "shard_shbin.h"
@@ -22,7 +23,7 @@
 #include "crt.h"
 #include "ui.h"
 
-#define VERSION "0.10.1"
+#define VERSION "0.11.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -265,7 +266,6 @@ static void load_enemies(void) {
 // ---- the level being played: its rooms, gates, enemies and things, read when it starts ----
 #define MAX_STAGES 64
 #define CAGE_STAGE 7 // 09FIGHTC.lvl, the one the stress test is measured on
-#define SAVE "sdmc:/superhot3ds.sav"
 static int stage, loaded = -1, give;
 
 static void load_names(void) {
@@ -1064,7 +1064,7 @@ int main(void) {
 	calibration_screen();
 
 	float eye = PLAYER_EYE_DEFAULT, start[3] = {0, 0, 0};
-	float feet[3], vy = 0, yaw = 0, pitch = 0, timeScale = 0.03f;
+	float feet[3], vy = 0, yaw = 0, pitch = 0, timeScale = MIN_TIME;
 	bool trigger = false; // the attack button went down to attack, and is still down
 	const char *word = NULL; // what the level is saying just now
 	enum { AT_MENU, PLAYING, PAUSED, STORY } at = AT_MENU;
@@ -1170,7 +1170,7 @@ int main(void) {
 			}
 			drawn = set.corners ? &shaded : &level;
 			memcpy(feet, start, sizeof feet);
-			yaw = spawn[3]; pitch = 0; vy = 0; trigger = false; timeScale = 0.03f; age = 0; pendL = pendR = 0;
+			yaw = spawn[3]; pitch = 0; vy = 0; trigger = false; timeScale = MIN_TIME; age = 0; pendL = pendR = 0;
 			game_loadout(set.weapon == IT_COUNT ? give : set.weapon, set.layout, feet, yaw);
 			game_reset(set.foes);
 			say_load(set.foes == FOES_LEVEL ? in_stage("say.txt") : "");

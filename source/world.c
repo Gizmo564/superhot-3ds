@@ -1,4 +1,5 @@
 #include "nav.h"
+#include "tune.h"
 #include "world.h"
 #include <math.h>
 #include <stdlib.h>
@@ -224,16 +225,15 @@ float time_scale_target(float walk_speed, float turn_dps) {
 	float walk = walk_speed / WALK_SPEED;
 	float turn = (turn_dps - 5) / 90; // the first 5 deg/s is hand shake
 	float t = fmaxf(walk, turn);
-	return t < 0.03f ? 0.03f : t > 1 ? 1 : t;
+	return t < MIN_TIME ? MIN_TIME : t > 1 ? 1 : t;
 }
 
 // ---------------- enemies, bullets, shards ----------------
 #define BLEND_ONE 0.12f // seconds to ease into a single held pose
 #define SEE_COS 0.72f    // about the edge of the screen
-#define UNSEEN_WAIT 1.2f // game seconds an enemy you cannot see waits before firing
 #define MAX_SHARDS 160
 
-typedef struct { bool alive, present, struck; float p[3], yaw, t, cool, vy, side, side_time, blend, appear, warn, leg[2], step[2], from_leg[2]; int clip; uint32_t from; int weapon, hurt; float stun, stun_len; bool floating, entering; float in[3]; } Enemy; // entering: still behind its portal
+typedef struct { bool alive, present, struck; float p[3], yaw, t, cool, vy, side, side_time, blend, appear, warn, leg[2], step[2], from_leg[2]; int clip; uint32_t from; int weapon, hurt, string; float stun, stun_len; bool floating, entering; float in[3]; } Enemy; // entering: still behind its portal
 #define CLINKS 3 // pieces of each broken enemy that are heard landing
 typedef struct { bool live, mine, heard; float p[3], v[3], from[3], life, fade; } Bullet; // fade: trail time left after it stops
 typedef struct { float c[3], v[3], axis[3], spin, delay, life; } Piece;
@@ -481,7 +481,7 @@ static void player_bullets(const float *eye, const float *fw, int count, float w
 	for (int k = 0; k < 3; k++) d[k] /= len;
 	for (int i = 0; i < count; i++) {
 		spread(d, count > 1 ? wide : 0, w);
-		fire(from, w, 18, true);
+		fire(from, w, MY_BULLET, true);
 	}
 }
 
@@ -490,7 +490,7 @@ static void shoot(const float *eye, const float *fw) {
 	int k = me.held;
 	me.anim = 0; me.flash = flashes; me.shot++; me.ammo -= !endless;
 	if (k == IT_PISTOL) { emit(SND_SHOT, eye); player_bullets(eye, fw, 1, 0); cool = 0.6f; time_shift(0.05f, 0.2f); }
-	if (k == IT_SHOTGUN) { emit(SND_SHOTGUN, eye); player_bullets(eye, fw, 9, 0.07f); cool = 1.0f; time_shift(0.05f, 0.2f); }
+	if (k == IT_SHOTGUN) { emit(SND_SHOTGUN, eye); player_bullets(eye, fw, MY_PELLETS, 0.07f); cool = 1.0f; time_shift(0.05f, 0.2f); }
 	if (k == IT_RIFLE) { emit(SND_RIFLE, eye); player_bullets(eye, fw, 1, 0); cool = 0.08f; time_shift(0.1f, 0.2f); }
 }
 
@@ -1109,6 +1109,37 @@ static bool clear_line(const float *a, const float *b) {
 	return open;
 }
 
+// one pull of an enemy's trigger: sideways from the way the body faces, up and down from the arm
+static void enemy_fire(Enemy *e, const float *you) {
+	float fx, fz;
+	facing(e->yaw, &fx, &fz);
+	float from[3] = {e->p[0] + fx * 0.55f, e->p[1] + 1.4f, e->p[2] + fz * 0.55f};
+	float d[3] = {you[0] - from[0], you[1] - from[1], you[2] - from[2]}, len = sqrtf(dot(d, d)), w[3];
+	for (int k = 0; k < 3; k++) d[k] /= len;
+	float flat = hypotf(d[0], d[2]);
+	d[0] = fx * flat; d[2] = fz * flat;
+	if (FOE_AIM_WOBBLE > 0) { spread(d, FOE_AIM_WOBBLE / fmaxf(len, 1), w); memcpy(d, w, sizeof w); }
+	if (e->weapon == IT_SHOTGUN) {
+		for (int n = 0; n < FOE_PELLETS; n++) { spread(d, FOE_PELLET_SPREAD, w); fire(from, w, FOE_BULLET, false); }
+		emit(SND_SHOTGUN, from);
+	} else if (e->weapon == IT_RIFLE) {
+#ifdef FAITHFUL
+		spread(d, 0.02f, w);
+		fire(from, w, FOE_BULLET, false);
+#else
+		for (int n = 0; n < 3; n++) { // three in a string
+			float at[3];
+			spread(d, 0.02f, w);
+			for (int k = 0; k < 3; k++) at[k] = from[k] + d[k] * 0.35f * n;
+			fire(at, w, FOE_BULLET, false);
+		}
+#endif
+		emit(SND_RIFLE, from);
+	} else if (is_gun(e->weapon)) { fire(from, d, FOE_BULLET, false); emit(SND_FOE_SHOT, from); }
+	else return;
+	muzzle(from);
+}
+
 static void think(Enemy *e, int i, float dt, const float *feet, float eye, const float *look) {
 	e->t += dt;
 	const Clip *cl = &M->clip[e->clip];
@@ -1144,27 +1175,9 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		if (!e->struck && frac > (e->clip == CLIP_PUNCH ? 0.4f : 0.2f)) {
 			e->struck = true;
 			if (e->clip == CLIP_PUNCH) {
-				if (dist < (sharp(e->weapon) ? 1.8f : 1.5f)) hit = true;
+				if (dist < fmaxf(sharp(e->weapon) ? 1.8f : 1.5f, FOE_MELEE)) hit = true;
 			} else {
-				float fx, fz;
-				facing(e->yaw, &fx, &fz);
-				float from[3] = {e->p[0] + fx * 0.55f, e->p[1] + 1.4f, e->p[2] + fz * 0.55f};
-				float d[3] = {you[0] - from[0], you[1] - from[1], you[2] - from[2]}, len = sqrtf(dot(d, d));
-				for (int k = 0; k < 3; k++) d[k] /= len;
-				float flat = hypotf(d[0], d[2]); // sideways comes from the body, up and down from the arm
-				d[0] = fx * flat; d[2] = fz * flat;
-				if (e->weapon == IT_SHOTGUN) { // a cloud of five
-					for (int n = 0; n < 5; n++) { float w[3]; spread(d, 0.06f, w); fire(from, w, 6, false); }
-					emit(SND_SHOTGUN, from); muzzle(from);
-				} else if (e->weapon == IT_RIFLE) { // three in a string
-					for (int n = 0; n < 3; n++) {
-						float w[3], at[3];
-						spread(d, 0.02f, w);
-						for (int k = 0; k < 3; k++) at[k] = from[k] + d[k] * 0.35f * n;
-						fire(at, w, 6, false);
-					}
-					emit(SND_RIFLE, from); muzzle(from);
-				} else if (is_gun(e->weapon)) { fire(from, d, 6, false); emit(SND_FOE_SHOT, from); muzzle(from); }
+				enemy_fire(e, you);
 			}
 		}
 		return;
@@ -1186,15 +1199,36 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 	}
 	bool sight = clear_line(chest, you), ranged = is_gun(e->weapon);
 	float reach = e->weapon == IT_SHOTGUN ? 4.0f : e->weapon == IT_RIFLE ? 6.0f : ranged ? 5.0f : e->weapon == IT_KATANA ? 1.4f : sharp(e->weapon) ? 1.3f : 1.1f;
+	if (!ranged) reach = fmaxf(reach, FOE_MELEE);
+#ifdef FAITHFUL
+	if (ranged && !want) { // aims, fires as often as the gun allows, and keeps coming until he is near enough
+		if (!sight || dist > FOE_SIGHT) e->warn = 0;
+		else {
+			bool facing_you = fabsf(wrap_angle(atan2f(-dx, -dz) - e->yaw)) < 0.25f;
+			e->yaw = atan2f(-dx, -dz);
+			e->warn = fminf(FOE_ALERT, e->warn + dt);
+			if (e->cool <= 0 && facing_you && e->warn >= FOE_ALERT) {
+				enemy_fire(e, you);
+				e->cool = e->weapon == IT_SHOTGUN ? FOE_SHOTGUN_WAIT : FOE_PISTOL_WAIT;
+				if (e->weapon == IT_RIFLE) {
+					e->string = (e->string + 1) % FOE_RIFLE_STRING;
+					e->cool = e->string ? FOE_RIFLE_WAIT : FOE_RIFLE_REST;
+				}
+			}
+			if (dist <= FOE_KEEP) { set_clip(e, CLIP_AIM); return; }
+		}
+	}
+	if (ranged) reach = -1; // the standing-still shooting below is the 3DS version's
+#endif
 
 	if (!want && dist <= reach && sight) {
 		bool facing_you = fabsf(wrap_angle(atan2f(-dx, -dz) - e->yaw)) < 0.25f; // not before he has turned round
 		e->yaw = atan2f(-dx, -dz);
 		// someone behind you takes a moment before they fire
 		float seen = -(dx * look[0] + dz * look[2]) / (dist * (hypotf(look[0], look[2]) + 1e-6f));
-		if (seen > SEE_COS) e->warn = UNSEEN_WAIT;
-		else if (e->cool <= 0) e->warn = fminf(UNSEEN_WAIT, e->warn + dt); // on top of the usual pause
-		if (e->cool <= 0 && facing_you && (!ranged || e->warn >= UNSEEN_WAIT)) {
+		if (seen > SEE_COS) e->warn = FOE_ALERT;
+		else if (e->cool <= 0) e->warn = fminf(FOE_ALERT, e->warn + dt); // on top of the usual pause
+		if (e->cool <= 0 && facing_you && (!ranged || e->warn >= FOE_ALERT)) {
 			set_clip(e, ranged ? CLIP_SHOOT : CLIP_PUNCH);
 			e->t = 0; e->struck = false;
 			e->cool = M->clip[e->clip].length + (!ranged ? 0.5f : e->weapon == IT_PISTOL ? 2.0f : 2.8f);
@@ -1203,7 +1237,12 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		return;
 	}
 
+#ifdef FAITHFUL
+	bool keep_aim = ranged && !want && sight && dist <= FOE_SIGHT; // walks and aims at once
+#else
+	bool keep_aim = false;
 	e->warn = 0;
+#endif
 	float gx, gz;
 	goal_for(e, want ? want->p : feet, &gx, &gz);
 	if (!want) nav_next(e->p, &gx, &gz); // round the walls, the way the game's floor map goes
@@ -1215,7 +1254,7 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		tx = nx; tz = nz;
 	}
 	bool run = dist > 3;
-	float speed = run ? 2.2f : 1.1f, ox = e->p[0], oz = e->p[2];
+	float speed = run ? FOE_RUN : FOE_WALK, ox = e->p[0], oz = e->p[2];
 	world_move(e->p, tx * speed * dt, tz * speed * dt);
 	if (hypotf(e->p[0] - ox, e->p[2] - oz) < speed * dt * 0.4f && e->side_time <= 0) {
 		e->side = i & 1 ? 1 : -1;
@@ -1225,7 +1264,7 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		float ax = e->p[0] - enemy[j].p[0], az = e->p[2] - enemy[j].p[2], d = hypotf(ax, az);
 		if (j != i && enemy[j].alive && enemy[j].present && d < 0.6f && d > 1e-3f) world_move(e->p, ax / d * (0.6f - d), az / d * (0.6f - d));
 	}
-	e->yaw = atan2f(-tx, -tz);
+	if (!keep_aim) e->yaw = atan2f(-tx, -tz);
 	set_clip(e, run ? CLIP_RUN : CLIP_WALK);
 }
 

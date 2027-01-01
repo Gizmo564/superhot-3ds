@@ -104,12 +104,20 @@ bool game_break(int i, const float from[3]);
 void game_record(float gdt, float rdt, const float feet[3], float eye, float yaw, float pitch);
 bool game_replay_start(void);
 bool game_replay_step(float rdt, float feet[3], float *eye, float *yaw, float *pitch);
-enum { CH_NONE, CH_KATANA, CH_HANDS, CH_THROW, CH_COUNT }; // challenge rules
-void game_rules(bool endless_waves, int challenge);
+// modifiers: first the game's own (GameData.txt <Mod>), then the port's cheats
+enum { MOD_HOTSWITCH, MOD_FREELOOK, MOD_TIMEZERO, MOD_FASTTIME, MOD_ONEBULL, MOD_NOPICKUP, MOD_NOGUNS, MOD_ONLYGUNS,
+       MOD_KILPUNCH, MOD_KILTHROW, MOD_NOSHOOT, MOD_SHRTSTUN, MOD_LONGSTUN, MOD_SOFTPUNCH, MOD_NOTAKEDOWNS, MOD_FASTBULLETS,
+       MOD_FASTMOVE, MOD_KATANA, MOD_NORESTART, MOD_TIMERS, MOD_REALTIMERS,
+       CHEAT_GOD, CHEAT_AMMO, CHEAT_PAUSE, CHEAT_SLOWFOES, CHEAT_FASTFOES, MOD_COUNT };
+#define HAS(mask, m) ((mask) >> (m) & 1)
+void game_rules(bool endless_waves, unsigned mods);
+float game_time(void); // game seconds since the level began
 int game_kills(void);
 // body swap: 0 in the levels the story gives it to you, 1 everywhere, 2 never
 void game_swap_rule(int rule);
 bool game_swap_ready(void);
+// 0 nothing, 1 an enemy, 2 the core; at: where the sight meets it, body: its middle
+int game_swap_aim(const float eye[3], const float fw[3], float at[3], float body[3]);
 // trade places with the enemy under the crosshair: feet and yaw become his, he gets yours, unarmed and reeling
 bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw);
 // bullets and guns; the last *clear vertices are see-through and must be drawn last
@@ -127,6 +135,13 @@ bool game_assemble(int i, uint32_t piece, float *white, float rows[12]);
 // the soft light around each glowing thing, facing the camera; see-through, GLOW_VERTS per light
 int glow_vertices(Vtx *out, const float cam[3], const float (*light)[3], int n);
 float game_doors(void); // 0 shut .. 1 open
+int game_ride(float off[3]); // the moving part that runs by itself (-1: none): x offset, z offset, turn
+// the last level (finale.txt; NULL for every other one). game_warp: true once when you have been moved
+void game_finale(FILE *txt);
+bool game_warp(float eye[3], float *yaw, float *pitch);
+bool game_hover(void);    // held above the core: you cannot move and time stands still
+int game_phase(void);     // which say_N.txt: -2 not the last level, -1 not yet begun
+const char *game_hint(void);
 int game_enemies_left(void);
 int game_standing(void);
 void game_time_shift(float seconds, float speed); // lets time run, as a level script can     // those here now and not yet broken

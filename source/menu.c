@@ -4,12 +4,13 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 #include "ui.h"
 #include "world.h"
 
 #define CFG_VERSION 2
-static const Settings defaults = {CFG_VERSION, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, OWN_WEAPON, FOES_LEVEL, 0, 0, 0, 0, 0, 0,
-                                  2, 1, 0, 0, 0, 0, 0, 0, 0};
+static const Settings defaults = {CFG_VERSION, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 8, 1, 1, 0, 0, 0, OWN_WEAPON, FOES_LEVEL, 0, 0, 0, 0, 0, 0,
+                                  2, 1, 0, 0, 0, 0, 0, 0, 0, 0, {0}};
 Settings set;
 char level_name[64][24];
 int level_count, menu_level, saved_level;
@@ -37,7 +38,56 @@ static const char *const ONOFF[] = {"OFF", "ON"};
 static const char *const FLIP[] = {"NORMAL", "FLIPPED"};
 static const char *const SWAP[] = {"STORY", "ALWAYS", "OFF"};
 
-static const char *const RULES[CH_COUNT] = {"none", "katana only", "bare hands", "throw only"};
+
+// the game's challenges (GameData.txt), less the ones that are only a change of looks
+#define B(x) (1u << MOD_##x)
+static const struct { const char *name; unsigned mods; } CHALLENGES[] = {
+	{"none", 0}, {"KATANAONLY", B(KATANA) | B(NOTAKEDOWNS) | B(FASTMOVE)}, {"AD2013", B(KILPUNCH) | B(ONLYGUNS)},
+	{"GHOST", B(HOTSWITCH) | B(NOPICKUP) | B(NOSHOOT) | B(KILPUNCH)}, {"FULLSTOP", B(FREELOOK) | B(ONEBULL) | B(FASTBULLETS) | B(TIMEZERO)},
+	{"THROWING", B(NOSHOOT) | B(KILTHROW) | B(SOFTPUNCH)}, {"BAREHANDS", B(FREELOOK) | B(NOPICKUP) | B(NOGUNS) | B(NOSHOOT) | B(SHRTSTUN)},
+	{"SPEEDRUN", B(TIMERS)}, {"SPEEDRUNrt", B(REALTIMERS) | B(TIMERS)}, {"HOTSWITCH", B(HOTSWITCH) | B(TIMERS)},
+	{"HARDMODE", B(FASTTIME) | B(SHRTSTUN) | B(FASTBULLETS) | B(SOFTPUNCH)},
+	{"IMPOSSIBLE", B(FASTTIME) | B(ONEBULL) | B(SHRTSTUN) | B(FASTBULLETS) | B(SOFTPUNCH)},
+	{"NORESTART", B(NORESTART) | B(TIMEZERO) | B(FREELOOK)}, {"FUNFUNFUN", B(KILTHROW) | B(KILPUNCH)}};
+#define CHALS (int)(sizeof CHALLENGES / sizeof *CHALLENGES)
+static const char *CHAL_NAMES[CHALS];
+// what each modifier is called, and what you type to switch it
+static const char *const MODS[MOD_COUNT] = {"hotswitch.mod", "freelook.mod", "timezero.mod", "fasttime.mod", "onebull.mod", "nopickup.mod",
+	"noguns.mod", "onlyguns.mod", "kilpunch.mod", "kilthrow.mod", "noshoot.mod", "shrtstun.mod", "longstun.mod", "softpunch.mod",
+	"notakedowns.mod", "fastbullets.mod", "fastmove.mod", "katana.mod", "norestarts.mod", "showtimers.mod", "realtimers.mod",
+	"godmode.exe", "ammo.exe", "pause.exe", "slowfoes.exe", "fastfoes.exe"};
+
+unsigned settings_mods(void) {
+	unsigned m = CHALLENGES[set.chal >= 0 && set.chal < CHALS ? set.chal : 0].mods;
+	for (int i = 0; i < MOD_COUNT; i++) m |= (unsigned)(set.mod[i] != 0) << i;
+	return m;
+}
+
+// type a modifier's name (with or without .mod / .exe) to switch it; "off" clears them all
+static char typed[40];
+static bool enter_code(void) {
+	SwkbdState kb;
+	char word[24] = "";
+	swkbdInit(&kb, SWKBD_TYPE_QWERTY, 2, sizeof word - 1);
+	swkbdSetHintText(&kb, "modifier name, or off");
+	if (swkbdInputText(&kb, word, sizeof word) != SWKBD_BUTTON_CONFIRM) return false;
+	for (char *c = word; *c; c++) *c = tolower((unsigned char)*c);
+	word[strcspn(word, ".")] = 0;
+	if (!strcmp(word, "off")) {
+		memset(set.mod, 0, sizeof set.mod);
+		set.chal = 0;
+		strcpy(typed, "all off");
+		return true;
+	}
+	for (int i = 0; i < MOD_COUNT; i++)
+		if (strlen(word) == strcspn(MODS[i], ".") && !strncmp(word, MODS[i], strlen(word))) {
+			set.mod[i] = !set.mod[i];
+			snprintf(typed, sizeof typed, "%s %s", MODS[i], set.mod[i] ? "ON" : "OFF");
+			return true;
+		}
+	strcpy(typed, "unknown command");
+	return false;
+}
 
 static const char *const SPEED[] = {"50%", "75%", "100%", "125%", "150%", "200%"};
 static const char *const DEAD[] = {"small", "normal", "large"};
@@ -49,7 +99,8 @@ static const char *const TINT[] = {"none", "warm", "cool", "green", "amber"};
 typedef struct { const char *label; int *value; int count; const char *const *names; int action; const char *note; } Row;
 #define ONOFF_ROW(label, field, note) {label, &set.field, 2, ONOFF, 0, note}
 #define RUN(label, action) {label, NULL, 0, NULL, action, NULL}
-enum { SHOW_README = 100, SHOW_CREDITS, NEEDS_RESTART = 200 };
+enum { SHOW_README = 100, SHOW_CREDITS, TYPE_CODE, NEEDS_RESTART = 200 };
+#define MOD_ROW(m) {NULL, &set.mod[m], 2, ONOFF, NEEDS_RESTART, NULL} // labelled from MODS
 
 static const Row input_rows[] = {
 	RUN("Resume", DO_RESUME),
@@ -67,7 +118,12 @@ static const char *const UNMUTE[] = {"ON", "OFF"};
 static const Row play_rows[] = {
 	{"Replay after a level", &set.no_replay, 2, UNMUTE, 0, "Your run at full speed"},
 	{"Endless enemies", &set.waves, 2, ONOFF, NEEDS_RESTART, "The level's enemies keep coming"},
-	{"Challenge", &set.challenge, CH_COUNT, RULES, NEEDS_RESTART, NULL},
+	{"Challenge", &set.chal, CHALS, CHAL_NAMES, NEEDS_RESTART, "Sets its own modifiers"},
+	MOD_ROW(MOD_HOTSWITCH), MOD_ROW(MOD_FREELOOK), MOD_ROW(MOD_TIMEZERO), MOD_ROW(MOD_FASTTIME), MOD_ROW(MOD_ONEBULL),
+	MOD_ROW(MOD_NOPICKUP), MOD_ROW(MOD_NOGUNS), MOD_ROW(MOD_ONLYGUNS), MOD_ROW(MOD_KILPUNCH), MOD_ROW(MOD_KILTHROW),
+	MOD_ROW(MOD_NOSHOOT), MOD_ROW(MOD_SHRTSTUN), MOD_ROW(MOD_LONGSTUN), MOD_ROW(MOD_SOFTPUNCH), MOD_ROW(MOD_NOTAKEDOWNS),
+	MOD_ROW(MOD_FASTBULLETS), MOD_ROW(MOD_FASTMOVE), MOD_ROW(MOD_KATANA), MOD_ROW(MOD_NORESTART), MOD_ROW(MOD_TIMERS),
+	MOD_ROW(MOD_REALTIMERS),
 #ifndef FAITHFUL // the Faithful build keeps the story's rule
 	{"Body swap", &set.swap, 3, SWAP, 0, "L+R on the enemy you aim at"},
 #endif
@@ -100,6 +156,8 @@ static const Row audio_rows[] = {
 	{"Word sounds", &set.mute_words, 2, UNMUTE, 0, NULL},
 };
 static const Row test_rows[] = {
+	{"Enter a command", NULL, 0, NULL, TYPE_CODE, typed},
+	MOD_ROW(CHEAT_GOD), MOD_ROW(CHEAT_AMMO), MOD_ROW(CHEAT_PAUSE), MOD_ROW(CHEAT_SLOWFOES), MOD_ROW(CHEAT_FASTFOES),
 	{"Start holding", &set.weapon, IT_VASE + 2, ITEMS, NEEDS_RESTART, NULL},
 	{"Enemies", &set.foes, FOES_COUNT, FOES, NEEDS_RESTART, NULL},
 	{"Weapons laid out", &set.layout, 2, ONOFF, NEEDS_RESTART, "One of each, in front of you"},
@@ -112,7 +170,7 @@ static const Row file_rows[] = {RUN("readme.txt", SHOW_README), RUN("credits.exe
 #define N(a) (int)(sizeof a / sizeof *a)
 static const struct { const char *name; const Row *row; int n; } pages[] = {
 	{"INPUT", input_rows, N(input_rows)}, {"PLAY", play_rows, N(play_rows)}, {"GFX", gfx_rows, N(gfx_rows)}, {"AUDIO", audio_rows, N(audio_rows)},
-	{"TEST", test_rows, N(test_rows)}, {"FILES", file_rows, N(file_rows)}};
+	{"DEV", test_rows, N(test_rows)}, {"FILES", file_rows, N(file_rows)}};
 #define PAGES N(pages)
 #define SHOWN 8 // rows of a page visible at once, from console row 3
 
@@ -152,9 +210,10 @@ static void draw_pause(void) {
 	const Row *r = pages[page].row;
 	for (int i = top_row; i < pages[page].n && i < top_row + SHOWN; i++) {
 		const char *value = r[i].value ? r[i].names[*r[i].value] : "";
+		const char *label = r[i].label ? r[i].label : MODS[r[i].value - set.mod];
 		char line[40];
 		int dots = 34 - (int)strlen(value);
-		snprintf(line, sizeof line, " %s ", r[i].label);
+		snprintf(line, sizeof line, " %s ", label);
 		for (int k = strlen(line); r[i].value && k < dots && k < 38; k++) line[k] = '.', line[k + 1] = 0;
 		snprintf(line + strlen(line), sizeof line - strlen(line), " %s ", value);
 		if (i == sel) ui_mark(1, 3 + i - top_row, line); else ui_text(1, 3 + i - top_row, UI_WHITE, "%s", line);
@@ -167,7 +226,7 @@ static void draw_pause(void) {
 	ui_end();
 }
 
-void pause_open(void) { page = sel = top_row = view = 0; restart_due = false; dirty = true; }
+void pause_open(void) { for (int i = 0; i < CHALS; i++) CHAL_NAMES[i] = CHALLENGES[i].name; page = sel = top_row = view = 0; restart_due = false; dirty = true; }
 
 static int leave(void) {
 	settings_save();
@@ -206,6 +265,7 @@ int pause_step(u32 down, const touchPosition *touch) {
 			dirty = true;
 		} else if (choose && r->action) {
 			if (r->action == SHOW_README || r->action == SHOW_CREDITS) view = r->action, dirty = true;
+			else if (r->action == TYPE_CODE) { if (enter_code()) restart_due = true, settings_save(); dirty = true; }
 			else {
 				settings_save();
 				done = r->action == DO_RESUME ? leave() : r->action;
@@ -349,7 +409,7 @@ void hud_said(const char *word) {
 void hud_draw(const Hud *h, bool force) {
 	static char last[200];
 	char now[200];
-	snprintf(now, sizeof now, "%d %d %d %d %d %d%d%d %d %d %.0f %.1f %.1f", h->held, h->ammo, h->target, h->enemies, h->ending, h->aimed, h->hit, h->done,
+	snprintf(now, sizeof now, "%.1f %d %d %d %d %d %d%d%d %d %d %.0f %.1f %.1f", h->timer, h->held, h->ammo, h->target, h->enemies, h->ending, h->aimed, h->hit, h->done,
 	         said_count, h->swap * 1000 + h->score, set.fps ? h->fps : 0, set.fps ? h->cpu : 0, set.fps ? h->gpu : 0);
 	if (!force && !strcmp(now, last)) return;
 	strcpy(last, now);
@@ -371,6 +431,7 @@ void hud_draw(const Hud *h, bool force) {
 			if (h->aimed || h->held == IT_FIST) ui_mark(2, 10, take);
 		}
 		if (h->swap) ui_text(24, 9, UI_WHITE, "L+R swap");
+		if (h->timer >= 0) ui_text(24, 7, UI_WHITE, "time %7.2f", h->timer);
 		if (h->hit) ui_mark(2, 11, " YOU WERE HIT - R to restart ");
 		else if (h->done) ui_text(2, 11, UI_WHITE, "all down - take the pyramid");
 		if (set.fps) ui_text(2, 12, UI_GREY, "%3.0f fps  cpu %4.1f gpu %4.1f ms", h->fps, h->cpu, h->gpu);

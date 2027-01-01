@@ -1,5 +1,6 @@
 // The piOS screens: main menu, settings pages and what the lower screen shows while you play
 #pragma once
+#include "world.h"
 #define OWN_WEAPON (IT_VASE + 1) // "Start holding": what the level gives you
 #include <3ds.h>
 #include <stdbool.h>
@@ -22,6 +23,7 @@ typedef struct {
 	int cross, scan, grain, tint;       // crosshair style; screen effects
 	int mute_words;                     // no sound with the words
 	int no_replay;                      // added in 0.13.0
+	int chal, mod[MOD_COUNT];           // added in 0.16.0: challenge, and modifiers switched on by hand
 } Settings;
 extern Settings set;
 
@@ -38,8 +40,10 @@ typedef struct {
 	float fps, cpu, gpu, age; // age: seconds since the level began
 	unsigned tris;
 	const char *level;
+	float timer; // seconds shown when showtimers.mod is on, otherwise below 0
 } Hud;
 
+unsigned settings_mods(void); // the challenge's modifiers and your own
 void settings_load(void);
 void settings_save(void);
 void main_open(void);

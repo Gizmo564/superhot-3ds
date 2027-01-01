@@ -1,5 +1,5 @@
 #!/bin/sh
-# builds Superhot 3DS (the Faithful rules), .3dsx and .cia:  sh release.sh 0.15.0
+# builds Superhot 3DS (the Faithful rules), .3dsx and .cia:  sh release.sh 0.16.0
 # (the 3DS-tuned build stopped at 0.13.0; "make" without TARGET still compiles it)
 set -e
 cd "$(dirname "$0")"

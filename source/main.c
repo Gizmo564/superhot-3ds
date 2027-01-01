@@ -23,7 +23,7 @@
 #include "crt.h"
 #include "ui.h"
 
-#define VERSION "0.15.0"
+#define VERSION "0.16.0"
 #define TRANSFER_FLAGS (GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8))
 #define NEAR 0.1f
 #define FAR 100.0f
@@ -179,6 +179,48 @@ static void voice_tune(int i, const float *ear, const float *right, float timePi
 	if (!set.slow) timePitch = 1;
 	ndspChnSetMix(i, mix);
 	ndspChnSetRate(i, CLIP_RATE * voice[i].pitch * (sound_slows(voice[i].kind) ? timePitch : 1));
+}
+
+// a long stereo piece, on two voices of its own
+#define MUSIC_CH VOICES
+#define MUSIC_RATE 22050
+static struct { u8 *data; ndspWaveBuf buf; u16 coefs[16]; u32 samples; } side[2];
+
+void music_stop(void) {
+	for (int k = 0; k < 2; k++)
+		if (side[k].data) ndspChnReset(MUSIC_CH + k), linearFree(side[k].data), side[k].data = NULL;
+}
+
+void music_start(const char *name) {
+	if (!sound) return;
+	music_stop();
+	for (int k = 0; k < 2; k++) {
+		char path[64], magic[4];
+		snprintf(path, sizeof path, "romfs:/snd/%s_%d.adp", name, k); // made by tools/music.sh
+		FILE *f = fopen(path, "rb");
+		if (!f) continue;
+		if (fread(magic, 4, 1, f) == 1 && fread(&side[k].samples, 4, 1, f) == 1 && fread(side[k].coefs, 2, 16, f) == 16) {
+			u32 bytes = side[k].samples / 14 * 8;
+			side[k].data = linearAlloc(bytes); // with too little room, one side plays on both
+			if (side[k].data && fread(side[k].data, 1, bytes, f) == bytes) DSP_FlushDataCache(side[k].data, bytes);
+			else if (side[k].data) linearFree(side[k].data), side[k].data = NULL;
+		}
+		fclose(f);
+	}
+	for (int k = 0; k < 2; k++) {
+		if (!side[k].data) continue;
+		float mix[12] = {0}, loud = 0.5f * set.volume / 8.0f; // AppMusic's volume
+		if (k == 0 || !side[0].data) mix[0] = loud;
+		if (k == 1 || !side[1].data) mix[1] = loud;
+		ndspChnReset(MUSIC_CH + k);
+		ndspChnSetInterp(MUSIC_CH + k, NDSP_INTERP_LINEAR);
+		ndspChnSetFormat(MUSIC_CH + k, NDSP_FORMAT_MONO_ADPCM);
+		ndspChnSetRate(MUSIC_CH + k, MUSIC_RATE);
+		ndspChnSetMix(MUSIC_CH + k, mix);
+		ndspChnSetAdpcmCoefs(MUSIC_CH + k, side[k].coefs);
+		side[k].buf = (ndspWaveBuf){.data_vaddr = side[k].data, .nsamples = side[k].samples, .adpcm_data = &silence};
+		ndspChnWaveBufAdd(MUSIC_CH + k, &side[k].buf);
+	}
 }
 
 // start what has just happened and keep everything already playing in its place
@@ -350,6 +392,9 @@ static void load_stage(int which) {
 
 	gate = (Gate){0};
 	game_init(&model, spawns, n, &gate);
+	FILE *last = fopen(in_stage("finale.txt"), "r");
+	game_finale(last);
+	if (last) fclose(last);
 	float start[3] = {spawn[0], spawn[1] - PLAYER_EYE_DEFAULT, spawn[2]}, ground;
 	if (world_ground(start, &ground)) start[1] = ground;
 	f = fopen(in_stage("level.txt"), "r");
@@ -544,9 +589,11 @@ static void draw_glass(void) {
 static void draw_actors(const C3D_Mtx *mvp, float tx, float ty) {
 	C3D_Mtx m;
 	float open = game_doors();
+	float off[3];
+	int train = game_ride(off);
 	for (int k = 0; k < ndoors; k++) {
-		float a = hinge[k][3] * open, s = sinf(a), c = cosf(a), hx = hinge[k][0], hz = hinge[k][2];
-		object_mtx(&m, mvp, hx - (c * hx + s * hz) + slide[k][0] * open, slide[k][1] * open, hz - (-s * hx + c * hz) + slide[k][2] * open, a, 1, 0);
+		float a = hinge[k][3] * open + (k == train ? off[2] : 0), s = sinf(a), c = cosf(a), hx = hinge[k][0], hz = hinge[k][2];
+		object_mtx(&m, mvp, hx - (c * hx + s * hz) + slide[k][0] * open + (k == train ? off[0] : 0), slide[k][1] * open, hz - (-s * hx + c * hz) + slide[k][2] * open + (k == train ? off[1] : 0), a, 1, 0);
 		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uMvp, &m);
 		draw_chunk(&door[k]);
 	}
@@ -870,6 +917,39 @@ static int crosshair(Vtx *v) {
 	return n;
 }
 
+// the little glitch squares where your sight meets what you could become
+static int sparks(Vtx *v, const float at[3], unsigned seed) {
+	static const float quad[6][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
+	int n = 0;
+	for (int i = 0; i < 14; i++) {
+		unsigned r = (seed + i * 97u) * 2654435761u;
+		float dx = ((r >> 4 & 255) - 128) / 900.0f, dy = ((r >> 12 & 255) - 128) / 900.0f, s = 0.008f + (r >> 20 & 7) * 0.002f;
+		uint8_t shade = r >> 25 & 1 ? 20 : 250;
+		for (int k = 0; k < 6; k++) {
+			float x = dx + quad[k][0] * s, y = dy + quad[k][1] * s;
+			v[n++] = (Vtx){at[0] - cf[0] * 0.25f + cr[0] * x + cu[0] * y, at[1] - cf[1] * 0.25f + cr[1] * x + cu[1] * y,
+			               at[2] - cf[2] * 0.25f + cr[2] * x + cu[2] * y, shade, shade, shade, 220};
+		}
+	}
+	return n;
+}
+
+// four corner ticks round the crosshair: a swap is there to be had (HotswitchCrosshair's Active)
+static int swap_mark(Vtx *v) {
+	float dist = fmaxf(aimDist, 0.4f), s = dist * 0.006f;
+	static const float quad[6][2] = {{0, -1}, {1, -1}, {1, 1}, {0, -1}, {1, 1}, {0, 1}};
+	static const float axis[4][2] = {{.707f, .707f}, {-.707f, .707f}, {.707f, -.707f}, {-.707f, -.707f}};
+	int n = 0;
+	for (int a = 0; a < 4; a++)
+		for (int k = 0; k < 6; k++) {
+			float along = s * (5 + 3 * quad[k][0]), across = s * 0.6f * quad[k][1];
+			float x = axis[a][0] * along - axis[a][1] * across, y = axis[a][1] * along + axis[a][0] * across;
+			v[n++] = (Vtx){cam[0] + cf[0] * dist + cr[0] * x + cu[0] * y, cam[1] + cf[1] * dist + cr[1] * x + cu[1] * y,
+			               cam[2] + cf[2] * dist + cr[2] * x + cu[2] * y, 220, 20, 20, 255};
+		}
+	return n;
+}
+
 // a box on the screen, in front of everything, at the depth where 3D has no offset
 static int screen_box(Vtx *v, float x, float y, float w, float h, float unit, uint8_t shade, uint8_t alpha) {
 	static const int corner[6][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 1}, {1, 0}, {0, 0}};
@@ -948,6 +1028,37 @@ static int ending_vertices(Vtx *v, float unit) {
 	const WordRect *r = word == 1 ? word_super : word_hot;
 	int count = word == 1 ? sizeof word_super / sizeof *r : sizeof word_hot / sizeof *r;
 	for (int i = 0; i < count; i++) n += screen_box(v + n, r[i].x, r[i].y, r[i].w, r[i].h, unit, 255, r[i].a);
+	return n;
+}
+
+// how some levels end: the connection goes. Which sound each uses, or NULL.
+static const char *bye_track(int stage) {
+	return stage == 4 ? "bye4" : stage == 10 || stage == 11 ? "bye1" : stage == 18 ? "bye2" : NULL;
+}
+static float bye_length(int stage) { return stage == 4 || stage == 10 ? 23.5f : 7; }
+
+static int say_vertices(Vtx *v, const char *word, float unit);
+
+// torn bars of static, the red box, and a fade to black
+static int bye_vertices(Vtx *v, float unit, int stage, float t) {
+	bool told = stage == 4 || stage == 10; // subway and alley say why
+	float fade = told ? (t - 14.5f) / 8.5f : (t - 0.7f) / 5.5f;
+	bool punch = told ? (t > 7 && t < 7.6f) || (t > 12.4f && t < 13) || t > 23 : t > 0.7f && t < 1.2f;
+	int bars = punch ? 70 : 3 + (fade > 0 ? fade * 60 : 0), n = 0;
+	unsigned seed = (unsigned)(t * 24);
+	for (int i = 0; i < bars; i++) {
+		unsigned r = (seed * 131u + i * 97u) * 2654435761u;
+		r ^= r >> 15, r *= 2246822519u, r ^= r >> 13;
+		float w = 10 + (r >> 8 & 255), h = 1 + (r >> 20 & 7);
+		n += screen_box(v + n, (int)(r % 440) - 40, (r >> 12) % 240, w, h, unit, r >> 24 & 1 ? 230 : r >> 25 & 127, punch ? 230 : 150);
+	}
+	if (fade > 0) n += screen_box(v + n, -100, -60, 600, 360, unit, 0, 255 * fminf(1, fade));
+	if (told && t > 9 && t < 12.4f) {
+		int red = n;
+		n += say_vertices(v + n, "UNAUTHORIZED ACCESS", unit);
+		for (int i = red; i < n; i++)
+			if (v[i].r > 100) v[i].g = v[i].b = 20;
+	}
 	return n;
 }
 
@@ -1140,9 +1251,12 @@ int main(void) {
 	float feet[3], vy = 0, yaw = 0, pitch = 0, timeScale = MIN_TIME;
 	bool trigger = false; // the attack button went down to attack, and is still down
 	const char *word = NULL; // what the level is saying just now
+	int phase = -2;          // of the last level
 	enum { AT_MENU, PLAYING, PAUSED, STORY } at = AT_MENU;
 	bool restart = true, quit = false, redraw = true, onward = false, atTerminal = false; // reading a secret
 	float replaying = -1; // seconds into the replay of the run just finished
+	float bye = -1; // seconds into the level's disconnect
+	bool byeDone = false;
 	float age = 0, pendL = 0, pendR = 0, fpsShown = 60;
 	int frame = 0;
 	main_open();
@@ -1186,7 +1300,7 @@ int main(void) {
 			if (r == DO_QUIT) break;
 			if (r == DO_CALIBRATE) calibration_screen(), main_open();
 			if (r == DO_START) {
-				at = PLAYING, restart = true, stage = menu_level, save_progress(stage);
+				at = PLAYING, restart = true, stage = menu_level, loaded = -1, save_progress(stage);
 				if (story_open(stage)) { at = STORY; continue; } // what the game says before this level
 			}
 			if (r == DO_STRESS) at = PLAYING, memset(stats, 0, sizeof stats), stressT = 0, stage = CAGE_STAGE;
@@ -1202,18 +1316,23 @@ int main(void) {
 		if (at == PAUSED) {
 			int r = pause_step(down, &touch);
 			if (r != DO_NOTHING) at = PLAYING, redraw = true;
-			if (r == DO_RESTART) restart = true;
+			if (r == DO_RESTART) restart = true, loaded = -1; // the last level goes back to its first fight
 			if (r == DO_CALIBRATE) calibration_screen();
 			if (r == DO_STRESS) memset(stats, 0, sizeof stats), stressT = 0, stage = CAGE_STAGE, restart = true;
 			if (r == DO_NEXT) onward = true;
 			if (r == DO_MENU) { at = AT_MENU; main_open(); continue; }
-		} else if ((down & KEY_START) && stressT < 0) {
+		} else if ((down & KEY_START) && stressT < 0 && bye < 0) {
 			at = PAUSED;
 			wasPaused = true;
 			pause_open();
 			pause_step(0, &touch);
 		}
 
+		if (onward && !byeDone && bye_track(stage)) { // some levels disconnect you first
+			onward = false;
+			bye = 0;
+			music_start(bye_track(stage));
+		}
 		if (onward) { // the next level, by way of any story that comes first
 			onward = false;
 			int next = stage + 1;
@@ -1225,11 +1344,12 @@ int main(void) {
 			}
 		}
 		game_options(set.endless, set.bounce, set.muzzle);
-		game_rules(set.waves, set.challenge);
+		unsigned mods = settings_mods();
+		game_rules(set.waves, mods);
 #ifdef FAITHFUL
-		game_swap_rule(0);
+		game_swap_rule(HAS(mods, MOD_HOTSWITCH) ? 1 : 0);
 #else
-		game_swap_rule(set.swap);
+		game_swap_rule(HAS(mods, MOD_HOTSWITCH) ? 1 : set.swap);
 #endif
 		drawn = set.corners ? &shaded : &level;
 		if (set.waves) save_kills(game_kills());
@@ -1255,14 +1375,32 @@ int main(void) {
 			yaw = spawn[3]; pitch = 0; vy = 0; trigger = false; timeScale = MIN_TIME; age = 0; pendL = pendR = 0;
 			game_loadout(set.weapon == OWN_WEAPON ? give : set.weapon, set.layout, feet, yaw);
 			game_reset(set.foes);
-			replaying = -1;
+			replaying = -1, bye = -1, byeDone = false;
 			say_load(set.foes == FOES_LEVEL ? in_stage("say.txt") : "");
 			hud_said(NULL);
 			word = NULL;
+			phase = -2;
 			if (stressT >= 0) stress_wave(); // the same level and spot every time
 			restart = false;
 			redraw = true;
 			if (stressT < 0) crt = CRT_TIME;
+		}
+		float moved[3];
+		if (game_warp(moved, &yaw, &pitch)) { // the last level has put you somewhere
+			eye = PLAYER_EYE_DEFAULT; vy = 0;
+			feet[0] = moved[0]; feet[1] = moved[1] - eye; feet[2] = moved[2];
+			float ground;
+			if (!game_hover() && world_ground(feet, &ground)) feet[1] = ground;
+		}
+		if (game_phase() != phase && stressT < 0) { // each fight has its own words
+			phase = game_phase();
+			if (phase >= -1 && set.foes == FOES_LEVEL) {
+				char name[16];
+				snprintf(name, sizeof name, "say_%d.txt", phase);
+				say_load(in_stage(name));
+				word = NULL;
+				if (phase >= 0 && phase < 5) hud_said("L+R at the core: jump in");
+			}
 		}
 		if (crt > 0) {
 			static int shown = -1;
@@ -1295,6 +1433,9 @@ int main(void) {
 				float look[3] = {-sinf(yaw), 0, -cosf(yaw)};
 				game_update(dt * 0.4f, dt, feet, eye, look);
 			}
+		} else if (at == PLAYING && bye >= 0) {
+			bye += dt;
+			if (bye >= bye_length(stage) || (bye > 2 && (down & KEY_A))) music_stop(), bye = -1, byeDone = onward = true;
 		} else if (at == PLAYING && replaying >= 0) {
 			replaying += dt;
 			if ((down & (KEY_A | KEY_B | KEY_R)) || !game_replay_step(dt, feet, &eye, &yaw, &pitch)) replaying = -1, onward = true;
@@ -1319,7 +1460,7 @@ int main(void) {
 			if (pitch < -1.5f) pitch = -1.5f;
 
 			float walked = 0;
-			if (!game_player_hit()) {
+			if (!game_player_hit() && !game_hover()) {
 				circlePosition pad;
 				hidCircleRead(&pad);
 				int dead = set.pad == 0 ? 10 : set.pad == 2 ? 45 : 20;
@@ -1327,7 +1468,8 @@ int main(void) {
 				float len = hypotf(side, fwd);
 				if (len > 1) side /= len, fwd /= len;
 				float sy = sinf(yaw), cy = cosf(yaw), ox = feet[0], oz = feet[2];
-				world_move(feet, (-sy * fwd + cy * side) * WALK_SPEED * dt, (-cy * fwd - sy * side) * WALK_SPEED * dt);
+				float speed = WALK_SPEED * (HAS(mods, MOD_FASTMOVE) ? 1.1f : 1);
+				world_move(feet, (-sy * fwd + cy * side) * speed * dt, (-cy * fwd - sy * side) * speed * dt);
 				world_fall(feet, &vy, dt);
 				walked = dt > 0 ? hypotf(feet[0] - ox, feet[2] - oz) / dt : 0; // pushing on a wall does not count
 			}
@@ -1350,7 +1492,10 @@ int main(void) {
 			bool use = false, take = false, toss = false;
 			u32 TAKE = set.lefty ? KEY_L : KEY_R, TOSS = set.lefty ? KEY_R : KEY_L;
 			if (game_player_hit()) {
-				if (down & (KEY_R | KEY_L)) restart = true;
+				if (down & (KEY_R | KEY_L)) {
+					if (HAS(mods, MOD_NORESTART)) { at = AT_MENU; main_open(); } // norestarts: back to piOS
+					else restart = true;
+				}
 			} else { // R takes what you look at or uses what you hold; L throws; both together swap bodies
 				bool can_swap = game_swap_ready();
 				bool r = down & TAKE;
@@ -1370,6 +1515,7 @@ int main(void) {
 					else use = true;
 				}
 			}
+			if (game_hover()) use = take = toss = false; // nothing to do up here but jump
 			if ((use || take) && game_secret(head, fw)) { // time stands still while you read
 				save_secret(stage);
 				if (story_secret(stage)) {
@@ -1386,12 +1532,17 @@ int main(void) {
 			else if (!(held & TAKE)) trigger = false;
 			else if (trigger) game_hold(dt, head, fw);
 
-			float target = time_scale_target(walked, turnRate);
+			float target = time_scale_target(walked, HAS(mods, MOD_FREELOOK) ? 0 : turnRate);
+			if (HAS(mods, MOD_TIMEZERO) && target <= MIN_TIME) target = 0;
+			if (HAS(mods, MOD_FASTTIME)) target = fmaxf(target, 0.03f); // TimeControl's higher floor
+			if (HAS(mods, CHEAT_PAUSE)) target = 0.05f; // PlayablePause
 			timeScale += (target - timeScale) * fminf(1, dt * 12);
-			float now = fmaxf(timeScale, game_shift());
+			float now = game_hover() ? 0 : fmaxf(timeScale, game_shift());
 			game_hands(dt * now, head, fw);
 			float look[3] = {-sinf(yaw), 0, -cosf(yaw)};
 			game_update(dt * now, dt, feet, eye, look);
+			const char *hint = game_hint();
+			if (hint) hud_said(hint);
 			if (stressT < 0) game_record(dt * now, dt, feet, eye, yaw, pitch);
 		}
 
@@ -1435,12 +1586,23 @@ int main(void) {
 		}
 		int flashes = game_flashes(dyn + ndyn, cr, cu);
 		ndyn += flashes; nclear += flashes;
+		float spot[3], body[3];
+		int swap = at == PLAYING && replaying < 0 && crt <= 0 ? game_swap_aim(cam, fwd, spot, body) : 0;
+		if (swap) { // it lights up, and sparks where you look
+			int lit = glow_vertices(dyn + ndyn, cam, (const float (*)[3])body, 1);
+			lit += sparks(dyn + ndyn + lit, spot, (unsigned)(age * 20));
+			ndyn += lit; nclear += lit;
+		}
 		if (crt > 0 && at == PLAYING) nover = crt_vertices(dyn + ndyn, unit, crt);
+		else if (bye >= 0) nover = bye_vertices(dyn + ndyn, unit, stage, bye);
 		else {
 			nover = ending_vertices(dyn + ndyn, unit);
 			if (replaying >= 0) { // the two words over the run, turn and turn about
 				if (!game_ending()) nover += say_vertices(dyn + ndyn + nover, (int)(replaying / 0.6f) & 1 ? "/HOT" : "\\SUPER", unit);
-			} else if (!nover) nover = crosshair(dyn + ndyn);
+			} else if (!nover) {
+				nover = crosshair(dyn + ndyn);
+				if (swap) nover += swap_mark(dyn + ndyn + nover);
+			}
 			if (word && !game_won()) nover += say_vertices(dyn + ndyn + nover, word, unit);
 			if (set.vignette) nover += vignette(dyn + ndyn + nover, unit);
 			nover += screen_effects(dyn + ndyn + nover, unit);
@@ -1469,7 +1631,8 @@ int main(void) {
 			static float cpuShown, gpuShown;
 			if (frame % 20 == 1) cpuShown = C3D_GetProcessingTime(), gpuShown = C3D_GetDrawingTime();
 			Hud hud = {me->held, me->ammo, me->target, game_enemies_left(), game_ending(), me->aimed, game_player_hit(),
-			           set.foes != FOES_OFF && !game_enemies_left() && game_taken() < 0, sound, game_swap_ready(), set.waves ? game_kills() : -1, fpsShown, cpuShown, gpuShown, age, tris, level_name[loaded]};
+			           set.foes != FOES_OFF && game_phase() == -2 && !game_enemies_left() && game_taken() < 0, sound, game_swap_ready(), set.waves ? game_kills() : -1, fpsShown, cpuShown, gpuShown, age, tris, level_name[loaded],
+			           !HAS(mods, MOD_TIMERS) ? -1 : HAS(mods, MOD_REALTIMERS) ? age : game_time()};
 			hud_draw(&hud, redraw);
 			redraw = false;
 		}

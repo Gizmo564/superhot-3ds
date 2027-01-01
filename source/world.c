@@ -273,14 +273,41 @@ static float level_pace[MAX_SPAWNS]; // how fast each handles his weapon (the Fa
 static struct { int kind, model; float p[3]; } level_item[MAX_ITEMS];
 static struct { bool here, used; int model; float p[3]; } secret; // the terminal
 static bool gated = true;
+static int ride = -1;          // which moving part is the subway train
+#define DRIVE_KEYS 9
+static float drive_span, drive_key[DRIVE_KEYS][3]; // a vehicle pulling up: x, z and turn still to go (span 0: none)
+static bool headshot;          // the last room: only a shot to the head is allowed
+static char nohead[48], nothrow[48];
+static const char *nag;        // what to say the next time it is asked
+static float ride_time;        // game seconds since the level began
 static bool swap_story;        // this level's script gives you the body swap
 static int swap_rule;
 static bool again;             // endless: enemies of this level keep coming back
-static int challenge, kills;
+static unsigned mods;
+static int kills;
+#define MOD(m) HAS(mods, MOD_##m)
+#define CHEAT(m) HAS(mods, CHEAT_##m)
 static float swap_wait;        // game seconds until it can be used again
 static float level_start[3], level_yaw;
 #define TRAIL_FADE 0.35f
 static Bullet bullet[MAX_BULLETS];
+// the last level: five fights, each left by jumping into the crystal core (tools/finale.py)
+#define FSTAGES 6  // 0..3 fights, 4 held above the core, 5 the last one, where nothing can hurt you
+#define LAST_STAGE (FSTAGES - 1)
+#define MAX_FOES 48
+static struct { int stage, group, weapon, ai; float p[3], yaw; } ffoe[MAX_FOES];
+static struct { float p[3], yaw, pitch, cool; } fspot[FSTAGES];
+static struct { int stage, most; float p[3]; } fpoint[24];
+static struct { int stage; float p[3], v[3]; } fshot[4];
+static int fweapon[FSTAGES], fbelow[FSTAGES][4], nffoe, nfpoint, nfshot;
+static char fhint[FSTAGES][40];
+static float fcore[4], ftrigger, fwait, fdelay;
+static bool finale, ftriggered, fwarp, fsaid;
+static int fstage, fgroup, fspawned;
+static Spawn fslot[MAX_SPAWNS];
+static bool jump_core(const float *eye, const float *fw);
+static float core_ahead(const float *eye, const float *fw);
+static void finale_enter(int stage);
 static float ending = -1, taken = -1, prize[3];
 // ^ the ending: seconds since the last enemy broke, since the pyramid was taken, and where it floats
 static Burst bursts[MAX_BURSTS];
@@ -322,7 +349,7 @@ static Pose pose_of(const Enemy *e);
 static float lean_of(const Enemy *e);
 
 // ---------------- things that can be picked up ----------------
-typedef struct { bool live, rest, thrown; int kind, ammo; float p[3], v[3], yaw, tilt, spin; int model; bool placed; } Item; // placed: still as the level put it
+typedef struct { bool live, rest, thrown; int kind, ammo; float p[3], v[3], yaw, tilt, spin; int model; bool placed; float safe; } Item; // placed: still as the level put it; safe: just knocked loose
 typedef struct { float p[3], v[3], life; } Chip; // what is left of a broken bottle
 #define MAX_CHIPS 48
 static Item item[MAX_ITEMS];
@@ -402,11 +429,12 @@ static void disarm(Enemy *e, const float *toward) {
 	float p[3] = {e->p[0], e->p[1] + 1.35f, e->p[2]};
 	float dx = toward[0] - p[0], dz = toward[2] - p[2], d = hypotf(dx, dz) + 1e-6f, away = fminf(3, d * 0.9f);
 	Item *it = add_item(e->weapon, rounds(e->weapon), p);
-	if (it) { it->v[0] = dx / d * away; it->v[1] = 3.0f; it->v[2] = dz / d * away; it->spin = 7; }
+	if (it) { it->v[0] = dx / d * away; it->v[1] = 3.0f; it->v[2] = dz / d * away; it->spin = 7; it->safe = 0.2f; } // the rest of the same volley passes it
 	e->weapon = IT_FIST; // fists, until he gets to a gun
 }
 
 static void stagger(Enemy *e, float seconds, const float *from) {
+	seconds *= MOD(LONGSTUN) ? 2 : MOD(SHRTSTUN) ? 0.5f : 1;
 	e->stun = e->stun_len = seconds;
 	disarm(e, from);
 	e->cool = fmaxf(e->cool, seconds + 0.3f);
@@ -434,6 +462,11 @@ static void lay_out(void) {
 	}
 }
 
+// which weapons the modifiers let you pick up
+static bool may_hold(int kind) {
+	return !MOD(KATANA) && !MOD(NOPICKUP) && !(MOD(NOGUNS) && is_gun(kind)) && !(MOD(ONLYGUNS) && !is_gun(kind));
+}
+
 const Player *game_player(void) { return &me; }
 
 // what you would take: something you are looking at, or lying just ahead of your feet
@@ -459,7 +492,7 @@ int game_target(const float eye[3], const float fw[3]) {
 static Enemy *aimed_at(const float *eye, const float *fw, float reach);
 bool game_take(const float eye[3], const float fw[3]) {
 	int i = game_target(eye, fw);
-	if (i < 0 || hit || challenge == CH_KATANA || challenge == CH_HANDS) return false;
+	if (i < 0 || hit || !may_hold(item[i].kind)) return false;
 	Item *it = &item[i];
 	if (me.held != IT_FIST) { // swap: what you had drops where you stand
 		float p[3] = {eye[0] + fw[0] * 0.4f, eye[1] - 0.4f, eye[2] + fw[2] * 0.4f};
@@ -485,9 +518,9 @@ bool game_secret(const float eye[3], const float fw[3]) {
 
 bool game_snatch(const float eye[3], const float fw[3]) {
 	int k = me.held;
-	if (hit || challenge == CH_KATANA || challenge == CH_HANDS || !(k == IT_FIST || (is_gun(k) && me.ammo <= 0))) return false;
+	if (hit || MOD(NOTAKEDOWNS) || !(k == IT_FIST || (is_gun(k) && me.ammo <= 0))) return false;
 	Enemy *e = aimed_at(eye, fw, 1.9f);
-	if (!e || e->weapon == IT_FIST) return false;
+	if (!e || e->weapon == IT_FIST || !may_hold(e->weapon)) return false;
 	if (k != IT_FIST) { // the empty gun drops
 		float p[3] = {eye[0] + fw[0] * 0.4f, eye[1] - 0.4f, eye[2] + fw[2] * 0.4f};
 		add_item(k, me.ammo, p);
@@ -502,7 +535,8 @@ bool game_snatch(const float eye[3], const float fw[3]) {
 }
 
 bool game_throw(const float eye[3], const float fw[3]) {
-	if (me.held == IT_FIST || hit || challenge == CH_KATANA) return false;
+	if (headshot && game_standing()) { nag = nothrow; return false; }
+	if (me.held == IT_FIST || hit || MOD(KATANA)) return false;
 	float p[3] = {eye[0] + fw[0] * 0.3f, eye[1] - 0.1f, eye[2] + fw[2] * 0.3f};
 	Item *it = add_item(me.held, me.ammo < 0 ? 0 : me.ammo, p);
 	if (!it) return false;
@@ -553,7 +587,7 @@ static void player_bullets(const float *eye, const float *fw, int count, float w
 // Gun.cs: one shot and its wait; the scripts count these waits in game time
 static void shoot(const float *eye, const float *fw) {
 	int k = me.held;
-	me.anim = 0; me.flash = flashes; me.shot++; me.ammo -= !endless;
+	me.anim = 0; me.flash = flashes; me.shot++; me.ammo -= !endless && !CHEAT(AMMO);
 	if (k == IT_PISTOL) { emit(SND_SHOT, eye); player_bullets(eye, fw, 1, 0); cool = 0.6f; time_shift(0.05f, 0.2f); }
 	if (k == IT_SHOTGUN) { emit(SND_SHOTGUN, eye); player_bullets(eye, fw, MY_PELLETS, 0.07f); cool = 1.0f; time_shift(0.05f, 0.2f); }
 	if (k == IT_RIFLE) { emit(SND_RIFLE, eye); player_bullets(eye, fw, 1, 0); cool = 0.08f; time_shift(0.1f, 0.2f); }
@@ -583,7 +617,8 @@ static void hit_him(Enemy *e, const float *eye, const float *fw) {
 	int k = me.held;
 	float at[3] = {e->p[0], e->p[1] + 1.35f, e->p[2]}, push[3] = {fw[0], 0, fw[2]};
 	emit(k == IT_KATANA ? SND_CUT : SND_THUD, at);
-	if (sharp(k) || (k == IT_FIST && ++e->hurt >= 3)) shatter(e, push, at);
+	// SoftPunch: four hits to stun him out instead of two more
+	if (sharp(k) || (k == IT_FIST && (MOD(KILPUNCH) || ++e->hurt >= (MOD(SOFTPUNCH) ? 5 : 3)))) shatter(e, push, at);
 	else stagger(e, 2.0f, eye); // StunTime
 }
 
@@ -597,7 +632,15 @@ static bool melee(const float *eye, const float *fw) {
 			float d[3] = {b->p[0] - eye[0], b->p[1] - eye[1], b->p[2] - eye[2]}, t = dot(d, fw);
 			if (b->live && !b->mine && t > 0 && t < 3.0f && dot(d, d) - t * t < 0.3f * 0.3f) { b->live = false; b->fade = TRAIL_FADE; emit(SND_CUT, b->p); }
 		}
+	// and anything flying through its way (Katana.cs; lying ones are left, so a swing cannot clear your own floor)
+	if (k == IT_KATANA)
+		for (int i = 0; i < MAX_ITEMS; i++) {
+			Item *it = &item[i];
+			float d[3] = {it->p[0] - eye[0], it->p[1] - eye[1], it->p[2] - eye[2]}, t = dot(d, fw);
+			if (it->live && !it->rest && t > 0 && t < 3.0f && dot(d, d) - t * t < 0.3f * 0.3f) smash(it);
+		}
 	Enemy *e = aimed_at(eye, fw, reach);
+	if (k == IT_FIST && MOD(NOTAKEDOWNS)) e = NULL;
 	bool prize_hit = aimed_at_prize(eye, fw, reach);
 	bool window = !e && world_ray(eye, fw, reach, 0) < reach && smash_glass(eye);
 	if (k != IT_KATANA && !e && !prize_hit && !window) { // the bat and fists only move when there is something to hit
@@ -606,7 +649,7 @@ static bool melee(const float *eye, const float *fw) {
 	}
 	me.anim = 0;
 	if (k == IT_KATANA) { cool = 0.15f; emit(SND_SLASH, eye); time_shift(0.1f, 0.5f); }
-	if (club(k)) { cool = 0.4f; emit(SND_SWING, eye); time_shift(0.075f, 0.2f); me.ammo -= me.ammo > 0 && !endless; }
+	if (club(k)) { cool = 0.4f; emit(SND_SWING, eye); time_shift(0.075f, 0.2f); me.ammo -= me.ammo > 0 && !endless && !CHEAT(AMMO); }
 	if (k == IT_FIST) {
 		me.hand = !me.hand; me.swing = 0; swing_t = 0.28f; cool = 0.1f;
 		emit(SND_SWING, eye); time_shift(0.2f, 0.5f);
@@ -617,10 +660,24 @@ static bool melee(const float *eye, const float *fw) {
 	return true;
 }
 
+static bool at_a_head(const float *eye, const float *fw) {
+	for (int i = 0; i < nspawn; i++) {
+		const Enemy *e = &enemy[i];
+		float to[3] = {e->p[0] - eye[0], e->p[1] + 1.65f - eye[1], e->p[2] - eye[2]}, t = dot(to, fw);
+		if (e->alive && e->present && t > 0 && dot(to, to) - t * t < 0.22f * 0.22f) return true;
+	}
+	return false;
+}
+
 bool game_attack(const float eye[3], const float fw[3]) {
-	if (hit) return false;
+	if (hit || game_hover()) return false;
+	if (headshot && game_standing() && !at_a_head(eye, fw)) { nag = nohead; return false; }
+	if (finale && fstage == LAST_STAGE && cool <= 0) { // UltraPower: whoever you look at breaks, however far
+		Enemy *e = aimed_at(eye, fw, 100);
+		if (e) { shatter(e, fw, (float[3]){e->p[0], e->p[1] + 1.25f, e->p[2]}); cool = 0.4f; return true; }
+	}
 	int k = me.held;
-	if (is_gun(k) && me.ammo < 0) return game_throw(eye, fw); // it has clicked: now it goes
+	if (is_gun(k) && (me.ammo < 0 || MOD(NOSHOOT))) return game_throw(eye, fw); // it has clicked: now it goes
 	if (cool > 0) return false;
 	if (is_gun(k)) {
 		held_for = 0;
@@ -628,13 +685,13 @@ bool game_attack(const float eye[3], const float fw[3]) {
 		shoot(eye, fw);
 		return true;
 	}
-	if (breakable(k) || (k == IT_BAT && me.ammo == 0) || (challenge == CH_THROW && is_gun(k))) return game_throw(eye, fw); // these have no swing
+	if (breakable(k) || (k == IT_BAT && me.ammo == 0)) return game_throw(eye, fw); // these have no swing
 	return melee(eye, fw);
 }
 
 // the button kept down: guns go on firing; a quick tap is always one shot
 bool game_hold(float rdt, const float eye[3], const float fw[3]) {
-	if (hit || !is_gun(me.held)) return false;
+	if (hit || !is_gun(me.held) || MOD(NOSHOOT)) return false;
 	held_for += rdt;
 	if (held_for < 0.22f || cool > 0 || me.ammo <= 0) return false;
 	shoot(eye, fw);
@@ -656,6 +713,7 @@ static void update_items(float whole, const float *feet) {
 	for (int steps = 1 + (int)(sqrtf(dot(item[i].v, item[i].v)) * whole / 0.25f), n = 0; n < steps; n++) {
 		float dt = whole / steps;
 		Item *it = &item[i];
+		if (!n) it->safe -= whole;
 		if (!it->live || it->rest) continue;
 		float speed = sqrtf(dot(it->v, it->v)), travel = speed * dt;
 		if (travel > 1e-6f) {
@@ -680,7 +738,7 @@ static void update_items(float whole, const float *feet) {
 				Enemy *e = &enemy[j];
 				if (!e->alive || !e->present || it->p[1] < e->p[1] || it->p[1] > e->p[1] + 1.9f || hypotf(it->p[0] - e->p[0], it->p[2] - e->p[2]) > 0.4f) continue;
 				emit(SND_THUD, it->p);
-				if (sharp(it->kind)) shatter(e, it->v, it->p);
+				if (sharp(it->kind) || MOD(KILTHROW)) shatter(e, it->v, it->p);
 				else stagger(e, 2.0f, feet);
 				if (breakable(it->kind)) smash(it);
 				else { it->v[0] *= -0.12f; it->v[2] *= -0.12f; it->v[1] = 1.5f; it->thrown = false; }
@@ -788,6 +846,9 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 	char line[128], word[32];
 	memset(level_weapon, 0, sizeof level_weapon);
 	ncamps = 0;
+	ride = -1;
+	drive_span = 0;
+	headshot = false; nag = NULL;
 	level_nitems = 0;
 	secret.here = secret.used = false;
 	*give = IT_FIST;
@@ -813,6 +874,16 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 			else if (!strncmp(line, "scene CageFight", 15)) cage = true;
 			else if (!strncmp(line, "script ", 7)) // TeleportPower: only these three scripts of ours
 				swap_story = strstr(line, "TheyAreYourTools") || strstr(line, "CezaryFall") || strstr(line, "TowerTop");
+			else if (sscanf(line, "ride %d", &ride) == 1) continue;
+			else if (!strncmp(line, "drive ", 6)) {
+				char *s = line + 6;
+				ride = strtol(s, &s, 10);
+				drive_span = strtof(s, &s);
+				for (int i = 0; i < DRIVE_KEYS * 3; i++) drive_key[0][i] = strtof(s, &s);
+			}
+			else if (!strncmp(line, "headshot", 8)) headshot = true;
+			else if (!strncmp(line, "nohead ", 7)) snprintf(nohead, sizeof nohead, "%.*s", (int)strcspn(line + 7, "\r\n"), line + 7);
+			else if (!strncmp(line, "nothrow ", 8)) snprintf(nothrow, sizeof nothrow, "%.*s", (int)strcspn(line + 8, "\r\n"), line + 8);
 			else if (!strncmp(line, "gated", 5)) later = true; // doors that open with the second wave
 			else if (sscanf(line, "give %31s", word) == 1 && (k = weapon_named(word)) >= 0) *give = k;
 			else if (sscanf(line, "enemy %d %31s", &wave, word) == 2 && nfoes < MAX_SPAWNS) {
@@ -835,7 +906,7 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 
 static int weapon_for(int foes, int i) {
 	static const int mixed[8] = {IT_PISTOL, IT_BAT, IT_PISTOL, IT_SHOTGUN, IT_RIFLE, IT_PISTOL, IT_KATANA, IT_FIST};
-	if (foes == FOES_LEVEL) return level_weapon[i];
+	if (foes == FOES_LEVEL || headshot) return level_weapon[i];
 	return foes == FOES_PISTOLS ? IT_PISTOL : foes == FOES_SHOTGUNS ? IT_SHOTGUN : foes == FOES_RIFLES ? IT_RIFLE
 	     : foes == FOES_BATS ? IT_BAT : foes == FOES_MIXED ? mixed[i % 8] : IT_FIST;
 }
@@ -866,7 +937,7 @@ static void spawn_enemy(int i) {
 
 static void recording_reset(void);
 void game_reset(int foes) {
-	swap_wait = 0; kills = 0;
+	swap_wait = 0; kills = 0; ride_time = 0;
 	recording_reset();
 	mode = foes;
 	memset(enemy, 0, sizeof enemy);
@@ -877,7 +948,7 @@ void game_reset(int foes) {
 	memset(chip, 0, sizeof chip);
 	memset(flash, 0, sizeof flash);
 	memset(pane_gone, 0, sizeof pane_gone);
-	int held = challenge == CH_KATANA ? IT_KATANA : challenge == CH_HANDS ? IT_FIST : start_with;
+	int held = headshot ? IT_PISTOL : MOD(KATANA) ? IT_KATANA : may_hold(start_with) ? start_with : IT_FIST;
 	me = (Player){.held = held, .ammo = rounds(held), .target = -1, .swing = -1, .anim = -1};
 	memset(shift, 0, sizeof shift);
 	cool = 0; held_for = 0;
@@ -889,6 +960,14 @@ void game_reset(int foes) {
 	world_set_doors(false);
 	for (int i = 0; i < level_nitems; i++) lay(level_item[i].kind, level_item[i].p, level_item[i].model);
 	if (laying) lay_out();
+	if (finale) { // after dying, from the fight you had reached
+		S = fslot; nspawn = MAX_SPAWNS; turns = 1;
+		memset(turn_of, 0, sizeof turn_of);
+		ftriggered = false;
+		if (mode != FOES_OFF) finale_enter(fstage);
+		else fwarp = true;
+		return;
+	}
 	if (mode == FOES_OFF) return;
 	for (int i = 0; i < nspawn; i++) spawn_enemy(i);
 	if (!nspawn) { // a level with nobody in it: the pyramid is just ahead
@@ -1005,6 +1084,7 @@ static void to_world(const float *pos, float yaw, const float *l, float *out) {
 
 static int shooter; // which enemy is firing
 static void fire(const float *from, const float *dir, float speed, bool mine) {
+	if (!mine && MOD(FASTBULLETS)) speed *= 1.75f; // GetEnemyBulletSpeedModifier
 	for (int i = 0; i < MAX_BULLETS; i++)
 		if (!bullet[i].live) {
 			bullet[i] = (Bullet){true, mine, false, {from[0], from[1], from[2]}, {dir[0] * speed, dir[1] * speed, dir[2] * speed},
@@ -1137,8 +1217,9 @@ static void shatter(Enemy *e, const float *bv, const float *at) {
 	kills++;
 	emit(SND_SHATTER, at);
 	emit(SND_CRUSH, at);
-	if (!again && !game_enemies_left() && !hit && ending < 0) {
+	if (!finale && !again && !game_enemies_left() && !hit && ending < 0) {
 		ending = 0;
+		if (headshot) taken = 0; // no pyramid: the game is over
 		immortal = true; // you have won: a bullet still in the air cannot take that back
 		prize[0] = e->p[0]; prize[1] = e->p[1] + 1.1f; prize[2] = e->p[2];
 	}
@@ -1341,7 +1422,7 @@ static void think(Enemy *e, int i, float dt, const float *feet, float eye, const
 		if (!e->struck && frac > (e->clip == CLIP_PUNCH ? 0.4f : 0.2f)) {
 			e->struck = true;
 			if (e->clip == CLIP_PUNCH) {
-				if (dist < fmaxf(sharp(e->weapon) ? 1.8f : 1.5f, FOE_MELEE)) hit = true;
+				if (dist < fmaxf(sharp(e->weapon) ? 1.8f : 1.5f, FOE_MELEE) && !CHEAT(GOD)) hit = true;
 			} else {
 				enemy_fire(e, you);
 			}
@@ -1505,15 +1586,22 @@ void game_stress(void) {
 	immortal = true;
 }
 
-void game_rules(bool endless_waves, int rule) { again = endless_waves; challenge = rule; }
+void game_rules(bool endless_waves, unsigned with) { again = endless_waves; mods = with; }
 int game_kills(void) { return kills; }
 void game_swap_rule(int rule) { swap_rule = rule; }
-bool game_swap_ready(void) { return !hit && swap_wait <= 0 && (swap_rule == 1 || (swap_rule == 0 && swap_story)); }
+bool game_swap_ready(void) {
+	if (hit || swap_wait > 0) return false;
+	if (headshot) return false;
+	if (finale) return fstage < LAST_STAGE && !(fstage == 0 && !ftriggered); // the only way through it
+	return swap_rule == 1 || (swap_rule == 0 && swap_story);
+}
 
 // PlayerActions.Possess: you stand where he stood and look as he looked; he is left where you were, without
 // his weapon. TeleportPower.cooldownTime is 3 seconds.
 bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw) {
 	if (!game_swap_ready()) return false;
+	if (finale && jump_core(eye, fw)) return true;
+	if (finale && (fstage >= 4 || (fstage == 0 && !ftriggered))) return false;
 	Enemy *e = aimed_at(eye, fw, 30);
 	if (!e || e->entering || e->appear < 1) return false;
 	float mine[3] = {feet[0], feet[1], feet[2]}, my_yaw = atan2f(-fw[0], -fw[2]);
@@ -1529,6 +1617,24 @@ bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw)
 	return true;
 }
 
+// TeleportPower.GetEnemy: what a swap would take right now, and where your sight meets it
+int game_swap_aim(const float eye[3], const float fw[3], float at[3], float body[3]) {
+	if (!game_swap_ready()) return 0;
+	float t = finale ? core_ahead(eye, fw) : -1;
+	if (t >= 0) {
+		for (int k = 0; k < 3; k++) at[k] = eye[k] + fw[k] * t, body[k] = fcore[k];
+		return 2;
+	}
+	if (finale && (fstage >= 4 || (fstage == 0 && !ftriggered))) return 0;
+	Enemy *e = aimed_at(eye, fw, 30);
+	if (!e || e->entering || e->appear < 1) return 0;
+	t = fmaxf(0, (e->p[0] - eye[0]) * fw[0] + (e->p[1] + 1.2f - eye[1]) * fw[1] + (e->p[2] - eye[2]) * fw[2]);
+	for (int k = 0; k < 3; k++) at[k] = eye[k] + fw[k] * t;
+	memcpy(body, e->p, 12);
+	body[1] += 1.2f;
+	return 1;
+}
+
 bool game_break(int i, const float from[3]) {
 	Enemy *e = &enemy[i];
 	if (i >= nspawn || !e->alive || !e->present) return false;
@@ -1537,11 +1643,169 @@ bool game_break(int i, const float from[3]) {
 	return true;
 }
 
-// is an enemy's bullet here, or about to be within this frame? if so it is gone
-static bool meet_bullet(const float *p, float dt) {
+// one more enemy for the last level, in any free place, arriving as pieces
+static bool finale_add(int weapon, int ai, const float *p, float yaw) {
+	int i = 0;
+	while (i < MAX_SPAWNS && enemy[i].alive) i++;
+	if (i == MAX_SPAWNS || game_standing() >= MAX_ENEMIES) return false;
+	fslot[i] = (Spawn){0, p[0], p[1], p[2], yaw};
+	level_weapon[i] = weapon; level_ai[i] = ai; level_flags[i] = 0; level_pace[i] = level_spread[i] = 1;
+	camp_of[i] = -1; turn_of[i] = 0;
+	spawn_enemy(i);
+	enemy[i].appear = 0;
+	for (uint32_t n = 0; n < M->nshards && n < MAX_SHARDS; n++) piece_centre(pose_of(&enemy[i]), n, centre[i][n]);
+	emit(SND_SPAWN, p);
+	return true;
+}
+
+// the next scripted group, once few enough stand and there is room for all of it
+static void finale_groups(void) {
+	int size = 0;
+	for (int i = 0; i < nffoe; i++) size += ffoe[i].stage == fstage && ffoe[i].group == fgroup;
+	if (!size || game_standing() + size > MAX_ENEMIES || (fbelow[fstage][fgroup] && game_standing() >= fbelow[fstage][fgroup])) return;
+	for (int i = 0; i < nffoe; i++)
+		if (ffoe[i].stage == fstage && ffoe[i].group == fgroup) finale_add(ffoe[i].weapon, ffoe[i].ai, ffoe[i].p, ffoe[i].yaw);
+	fgroup++;
+}
+
+static bool finale_more(void) { // any scripted group still to come
+	for (int i = 0; i < nffoe; i++)
+		if (ffoe[i].stage == fstage && ffoe[i].group >= fgroup) return true;
+	return false;
+}
+
+static void finale_enter(int stage) {
+	fstage = stage;
+	if (stage < LAST_STAGE) { // PejAiManager.KillAllEnemies on the way through the core
+		memset(enemy, 0, sizeof enemy);
+		memset(bullet, 0, sizeof bullet);
+	}
+	if (stage) me.held = IT_FIST, me.ammo = 0;
+	fgroup = stage == LAST_STAGE; // the enemies seen from above are still there
+	fwait = 0; fspawned = 0; fsaid = false;
+	fdelay = stage == LAST_STAGE ? 0.5f : 0;
+	swap_wait = fspot[stage].cool;
+	immortal = stage >= 4;
+	fwarp = true;
+	if (stage && stage < LAST_STAGE) finale_groups();
+	for (int i = 0, k = 0; i < nfshot && k < MAX_BULLETS; i++) { // shots the script fires as you land
+		if (fshot[i].stage != stage) continue;
+		bullet[k] = (Bullet){.live = true, .by = -1, .life = 8};
+		memcpy(bullet[k].p, fshot[i].p, 12); memcpy(bullet[k].from, fshot[i].p, 12); memcpy(bullet[k++].v, fshot[i].v, 12);
+	}
+}
+
+// aiming at the core with nothing in the way: jump into it
+// how far along the sight the core is met, with nothing in the way, or -1
+static float core_ahead(const float *eye, const float *fw) {
+	if (!finale || fstage >= LAST_STAGE || (fstage == 0 && !ftriggered)) return -1;
+	float to[3] = {fcore[0] - eye[0], fcore[1] - eye[1], fcore[2] - eye[2]}, along = dot(to, fw), off = dot(to, to) - along * along;
+	if (along <= 0 || off > fcore[3] * fcore[3]) return -1;
+	float reach = along - sqrtf(fcore[3] * fcore[3] - off) - 0.2f;
+	if (reach > 0 && world_ray(eye, fw, reach, 0) < reach) return -1;
+	return fmaxf(0, reach);
+}
+
+// aiming at the core: jump into it
+static bool jump_core(const float *eye, const float *fw) {
+	if (core_ahead(eye, fw) < 0) return false;
+	finale_enter(fstage + 1);
+	emit(SND_PICKUP, eye);
+	return true;
+}
+
+static void finale_update(float dt, const float *feet) {
+	if (fstage == 0 && !ftriggered) {
+		if (feet[2] < ftrigger) return;
+		ftriggered = true;
+	}
+	if (fstage == 4 || taken >= 0) return;
+	if (fdelay > 0) { fdelay -= dt; return; }
+	finale_groups();
+	if (finale_more()) return;
+	if (fstage == LAST_STAGE) {
+		if (!game_standing()) taken = 0, memcpy(prize, fcore, 12); // UltraKillEnd: on to what comes next
+		return;
+	}
+	// then the spawner: it never runs out, so the only way on is the core
+	int most = 0, points = 0, choice[24];
+	for (int i = 0; i < nfpoint; i++) {
+		if (fpoint[i].stage != fstage) continue;
+		most = fpoint[i].most;
+		bool clear = hypotf(fpoint[i].p[0] - feet[0], fpoint[i].p[2] - feet[2]) > 8;
+		for (int j = 0; j < MAX_SPAWNS && clear; j++)
+			clear = !enemy[j].alive || hypotf(fpoint[i].p[0] - enemy[j].p[0], fpoint[i].p[2] - enemy[j].p[2]) > 4;
+		if (clear) choice[points++] = i;
+	}
+	fwait -= dt;
+	if (!game_standing()) fwait = 0;
+	if (fstage && !fspawned && game_standing() >= 3) return; // the script waits for the room to thin first
+	if (!points || fwait > 0 || game_standing() >= most) return;
+	const float *p = fpoint[choice[rand() % points]].p;
+	if (finale_add(fweapon[fstage], AI_OFFENSIVE, p, atan2f(p[0] - feet[0], p[2] - feet[2]))) fwait = 0.5f, fspawned++;
+}
+
+void game_finale(FILE *f) {
+	finale = false;
+	fstage = nffoe = nfpoint = nfshot = 0;
+	memset(fbelow, 0, sizeof fbelow);
+	memset(fhint, 0, sizeof fhint);
+	if (!f) return;
+	char line[96], word[32];
+	while (fgets(line, sizeof line, f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		int k, g, n, ai, used = 0;
+		float p[3], v[3], yaw, pitch, cool, speed;
+		if (sscanf(line, "core %f %f %f %f", &fcore[0], &fcore[1], &fcore[2], &fcore[3]) == 4) finale = true;
+		else if (sscanf(line, "t 0 %f", &ftrigger) == 1) continue;
+		else if (sscanf(line, "p %d %f %f %f %f %f %f", &k, &p[0], &p[1], &p[2], &yaw, &pitch, &cool) == 7 && k >= 0 && k < FSTAGES) {
+			memcpy(fspot[k].p, p, 12); fspot[k].yaw = yaw; fspot[k].pitch = pitch; fspot[k].cool = cool;
+		} else if (sscanf(line, "f %d %d %31s %f %f %f %f %d", &k, &g, word, &p[0], &p[1], &p[2], &yaw, &ai) == 8 && nffoe < MAX_FOES) {
+			ffoe[nffoe].stage = k; ffoe[nffoe].group = g; ffoe[nffoe].ai = ai; ffoe[nffoe].yaw = yaw;
+			ffoe[nffoe].weapon = weapon_named(word) < 0 ? IT_FIST : weapon_named(word);
+			memcpy(ffoe[nffoe++].p, p, 12);
+		} else if (sscanf(line, "n %d %d %d", &k, &g, &n) == 3 && k >= 0 && k < FSTAGES && g >= 0 && g < 4) fbelow[k][g] = n;
+		else if (sscanf(line, "s %d %d %f %f %f", &k, &n, &p[0], &p[1], &p[2]) == 5 && nfpoint < 24) {
+			fpoint[nfpoint].stage = k; fpoint[nfpoint].most = n; memcpy(fpoint[nfpoint++].p, p, 12);
+		} else if (sscanf(line, "w %d %31s", &k, word) == 2 && k >= 0 && k < FSTAGES) fweapon[k] = weapon_named(word) < 0 ? IT_FIST : weapon_named(word);
+		else if (sscanf(line, "b %d %f %f %f %f %f %f %f", &k, &p[0], &p[1], &p[2], &v[0], &v[1], &v[2], &speed) == 8 && nfshot < 4) {
+			fshot[nfshot].stage = k; memcpy(fshot[nfshot].p, p, 12);
+			for (int a = 0; a < 3; a++) fshot[nfshot].v[a] = v[a] * speed;
+			nfshot++;
+		} else if (sscanf(line, "k %d %n", &k, &used) == 1 && used && k >= 0 && k < FSTAGES) {
+			snprintf(fhint[k], sizeof fhint[0], "%s", line + used);
+			for (char *c = fhint[k]; *c; c++) if (*c == '|') *c = ' ';
+		}
+	}
+	turns = 1;
+}
+
+bool game_warp(float eye_pos[3], float *yaw, float *pitch) {
+	if (!finale || !fwarp) return false;
+	fwarp = false;
+	memcpy(eye_pos, fspot[fstage].p, 12);
+	*yaw = fspot[fstage].yaw; *pitch = fspot[fstage].pitch;
+	return true;
+}
+bool game_hover(void) { return finale && fstage == 4; }
+int game_phase(void) { return !finale ? -2 : fstage == 0 && !ftriggered ? -1 : fstage; }
+const char *game_hint(void) { // once a fight, after your first kill: where to go
+	const char *say = nag;
+	nag = NULL;
+	if (say) return say;
+	if (!finale || fsaid || !fhint[fstage][0]) return NULL;
+	bool down = false;
+	for (int i = 0; i < MAX_BURSTS; i++) down |= bursts[i].life > 0;
+	if (!down) return NULL;
+	fsaid = true;
+	return fhint[fstage];
+}
+
+// Bullet.HandleCollision: two bullets that meet destroy each other, unless one weapon fired both
+static bool meet_bullet(const Bullet *b, const float *p, float dt) {
 	for (int i = 0; i < MAX_BULLETS; i++) {
 		Bullet *o = &bullet[i];
-		if (!o->live || o->mine) continue;
+		if (o == b || !o->live || o->mine == b->mine && (o->mine || o->by == b->by)) continue;
 		float to[3] = {p[0] - o->p[0], p[1] - o->p[1], p[2] - o->p[2]};
 		float t = fminf(1, fmaxf(0, dot(to, o->v) / (dot(o->v, o->v) * dt + 1e-9f))); // along its path this frame
 		for (int k = 0; k < 3; k++) to[k] -= o->v[k] * dt * t;
@@ -1551,6 +1815,36 @@ static bool meet_bullet(const float *p, float dt) {
 		return true;
 	}
 	return false;
+}
+
+// the first thing lying or flying that this bullet meets within 'seconds'; both have been moving all frame
+static Item *item_in_way(const Bullet *b, float dt, float *seconds) {
+	Item *first = NULL;
+	for (int i = 0; i < MAX_ITEMS; i++) {
+		Item *it = &item[i];
+		if (!it->live || it->safe > 0) continue;
+		float r[3], v[3];
+		for (int k = 0; k < 3; k++) {
+			float move = it->rest ? 0 : it->v[k];
+			r[k] = b->p[k] - it->p[k] + move * dt;
+			v[k] = b->v[k] - move;
+		}
+		float t = fminf(*seconds, fmaxf(0, -dot(r, v) / (dot(v, v) + 1e-9f)));
+		for (int k = 0; k < 3; k++) r[k] += v[k] * t;
+		if (dot(r, r) < 0.18f * 0.18f) { first = it; *seconds = t; }
+	}
+	return first;
+}
+
+// GunPickup.Shatter and StunEnemiesAround(3)
+static void shot_apart(Item *it) {
+	float at[3] = {it->p[0], it->p[1], it->p[2]};
+	smash(it);
+	for (int i = 0; i < nspawn; i++) {
+		Enemy *e = &enemy[i];
+		float d[3] = {e->p[0] - at[0], e->p[1] + 1 - at[1], e->p[2] - at[2]};
+		if (e->alive && e->present && e->appear >= 1 && !e->entering && dot(d, d) < 3 * 3) stagger(e, 2.0f, at);
+	}
 }
 
 void game_update(float dt, float rdt, const float feet[3], float eye, const float look[3]) {
@@ -1564,7 +1858,7 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 	nav_toward(feet);
 	for (int i = 0; i < nspawn; i++) standing |= enemy[i].alive && enemy[i].present;
 	if (turn_now + 1 < turns && mode != FOES_OFF && !standing) bring_next_turn(); // only once the last lot are all down
-	else if (again && !standing && nspawn && mode != FOES_OFF && !hit) { // endless: from the top
+	else if (again && !finale && !standing && nspawn && mode != FOES_OFF && !hit) { // endless: from the top
 		for (int i = 0; i < nspawn; i++) spawn_enemy(i), enemy[i].present = false;
 		turn_now = -1;
 		bring_next_turn();
@@ -1578,8 +1872,12 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 		if (!e->alive || !e->present) continue;
 		e->appear = fminf(1, e->appear + rdt); // the glass wipe runs in real time, as in the game
 		float was = e->yaw;
-		if (!hit) { think(e, i, dt, feet, eye, look); turn(e, was, dt); }
+		float pace = CHEAT(SLOWFOES) ? 0.5f : CHEAT(FASTFOES) ? 1.5f : 1;
+		if (!hit && !headshot) { think(e, i, dt * pace, feet, eye, look); turn(e, was, dt * pace); } // the hacker just sits
 	}
+	if (MOD(ONEBULL) && is_gun(me.held) && me.ammo > 1) me.ammo = 1;
+	ride_time += dt;
+	if (finale && !hit && mode != FOES_OFF) finale_update(dt > 0 ? dt : 0, feet);
 	update_items(dt, feet);
 	swap_wait -= dt;
 	for (int i = 0; i < MAX_FLASHES; i++) flash[i].life -= dt;
@@ -1596,6 +1894,9 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 		float reach = world_ray(b->p, d, travel, 0);
 		while (reach < travel && smash_glass(b->p)) reach = world_ray(b->p, d, travel, 0);
 		bool wall = reach < travel;
+		float until = reach / speed;
+		Item *block = item_in_way(b, dt, &until);
+		if (block) reach = until * speed, wall = false;
 		if (!b->mine && !b->heard) { // one going past your ear
 			float head[3] = {feet[0] - b->p[0], feet[1] + eye - b->p[1], feet[2] - b->p[2]};
 			if (dot(head, head) < 1.5f * 1.5f) { b->heard = true; emit(SND_WHIZ, b->p); }
@@ -1606,12 +1907,12 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 		for (int s = 0; s <= steps && b->live; s++) {
 			float p[3];
 			for (int k = 0; k < 3; k++) p[k] = b->p[k] + d[k] * reach * s / steps;
+			if (meet_bullet(b, p, dt)) {
+				b->live = false;
+				memcpy(stop, p, 12);
+				break;
+			}
 			if (b->mine) {
-				if (meet_bullet(p, dt)) { // Bullet.HandleCollision: two bullets that meet destroy each other
-					b->live = false;
-					memcpy(stop, p, 12);
-					break;
-				}
 				for (int j = 0; j < nspawn; j++) {
 					Enemy *e = &enemy[j];
 					if (e->alive && e->present && p[1] > e->p[1] && p[1] < e->p[1] + 1.9f && hypotf(p[0] - e->p[0], p[2] - e->p[2]) < 0.35f) {
@@ -1622,7 +1923,7 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 					}
 				}
 			} else if (!hit && p[1] > feet[1] + 0.3f && p[1] < feet[1] + eye + 0.15f && hypotf(p[0] - feet[0], p[2] - feet[2]) < 0.25f) {
-				if (!immortal) hit = true;
+				if (!immortal && !CHEAT(GOD)) hit = true;
 				b->live = false;
 				memcpy(stop, p, 12);
 			}
@@ -1637,6 +1938,7 @@ void game_update(float dt, float rdt, const float feet[3], float eye, const floa
 					}
 				}
 		}
+		if (block && b->live) { shot_apart(block); b->live = false; }
 		for (int k = 0; k < 3; k++) b->p[k] += b->v[k] * dt;
 		b->life -= dt;
 		if (wall && b->live) {
@@ -1851,7 +2153,26 @@ bool game_enemy(int i, Pose *pose, float pos[3], float *yaw, float *appear) {
 	*appear = enemy[i].appear;
 	return true;
 }
+// where to draw the moving part that runs by itself (-1: none): an offset from where it was built, and a turn
+int game_ride(float off[3]) {
+	off[0] = off[1] = off[2] = 0;
+	if (drive_span > 0) { // DRIVES in tools/level.py: the truck and the car
+		float at = fminf(1, ride_time / drive_span) * (DRIVE_KEYS - 1);
+		int i = at >= DRIVE_KEYS - 1 ? DRIVE_KEYS - 2 : (int)at;
+		for (int k = 0; k < 3; k++) off[k] = drive_key[i][k] + (drive_key[i + 1][k] - drive_key[i][k]) * (at - i);
+		return ride;
+	}
+	// TrainRideIn.anim: where the train is along its track, less where the level was built with it
+	const float t0 = 35.263573f, t1 = -39.65507f, t2 = -52.649933f, slope = -14.677936f;
+	float t = ride_time, z;
+	if (t < 5) { float u = t / 5; z = t0 + (t1 - t0) * u * u * (3 - 2 * u) + slope * 5 * u * u * (u - 1); }
+	else { float u = fminf(1, (t - 5) / 1.6f); z = t1 + (t2 - t1) * u * u * (3 - 2 * u) + slope * 1.6f * u * (u - 1) * (u - 1); }
+	off[1] = 36.8f - z; // the port mirrors z
+	return ride;
+}
+
 float game_doors(void) { return door; }
+float game_time(void) { return ride_time; }
 int game_enemies_left(void) {
 	int n = 0;
 	for (int i = 0; i < nspawn; i++) n += enemy[i].alive;
@@ -1925,7 +2246,7 @@ void game_record(float gdt, float rdt, const float feet[3], float eye, float yaw
 	uint8_t *base = tape + tape_used, *p = base + 4;
 	float look[6] = {feet[0], feet[1], feet[2], eye, yaw, pitch};
 	p = put(p, look, sizeof look);
-	p = put(p, &door, 4); p = put(p, &ending, 4); p = put(p, prize, sizeof prize); p = put(p, &turn_now, sizeof turn_now);
+	p = put(p, &door, 4); p = put(p, &ending, 4); p = put(p, prize, sizeof prize); p = put(p, &turn_now, sizeof turn_now); p = put(p, &ride_time, 4);
 	p = put(p, &me, sizeof me); p = put(p, pane_gone, sizeof pane_gone); p = put(p, flash, sizeof flash);
 	LIVE(enemy, MAX_SPAWNS, enemy[i].alive && enemy[i].present);
 	LIVE(bullet, MAX_BULLETS, bullet[i].live || bullet[i].fade > 0);
@@ -1948,7 +2269,7 @@ static void show(const uint8_t *p, float feet[3], float *eye, float *yaw, float 
 	p += 4;
 	p = get(p, look, sizeof look);
 	memcpy(feet, look, 12); *eye = look[3]; *yaw = look[4]; *pitch = look[5];
-	p = get(p, &door, 4); p = get(p, &ending, 4); p = get(p, prize, sizeof prize); p = get(p, &turn_now, sizeof turn_now);
+	p = get(p, &door, 4); p = get(p, &ending, 4); p = get(p, prize, sizeof prize); p = get(p, &turn_now, sizeof turn_now); p = get(p, &ride_time, 4);
 	p = get(p, &me, sizeof me); p = get(p, pane_gone, sizeof pane_gone); p = get(p, flash, sizeof flash);
 	world_set_doors(door > 0.3f);
 	BACK(enemy, MAX_SPAWNS);

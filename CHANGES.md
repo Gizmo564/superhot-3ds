@@ -1,3 +1,27 @@
+# 0.16.0
+
+- Bullets can be shot out of the air, thrown things intercept them, and the katana cuts them and flying items.
+- The last level follows the game: swap or jump into the core through its stages, unlimited power at the end,
+  then the hacker room where only a head shot counts. The credits play with the game's credits track.
+- The subway train rides in and away, a truck drives into TirAlley and a car swings in on 06JUMP.
+- Swapping shows on screen: the target lights up, sparks where you aim, red ticks round the crosshair.
+- Settings, PLAY: 13 of the game's challenges and 21 modifiers, under their .mod names.
+- Settings, DEV (was TEST): type a modifier's name as a command, and cheats (godmode, ammo, pause, slowfoes,
+  fastfoes).
+- Timers (showtimers.mod, realtimers.mod).
+- The opening chat is followed by the flight down the game's ASCII tunnel (the bands of light), and the tunnel
+  runs outward after Subway, TirAlley and Hall of Fame.
+- Levels that disconnect you now do: static, the disconnect sounds and a fade after Subway, TirAlley (both with
+  the red UNAUTHORIZED ACCESS), Hall of Fame and the traitor elevator. A skips. The elevator's memory-dump
+  popup and Hall of Fame's hum during the fight are not ported.
+- Shaded corners is on by default on a fresh install. Existing settings are kept.
+- PORTING.md: notes for a Mind Control Delete port.
+- Logo splash test builds: superhot3ds-0.16.0-logo-*.cia swap the splash for each of makerom's official ones.
+  None of them removes it. The plain .cia keeps the Homebrew one.
+
+Not in: the two dog levels' repeat visits and the two walking scenes, the error screen before the credits,
+spinning decorations (fans, clock hands), the modifiers that only change looks.
+
 # 0.15.0
 
 - The name is "Superhot 3DS" again, with its old title ID, so it installs over that icon. The "Superhot Faithful"

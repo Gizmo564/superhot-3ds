@@ -38,7 +38,16 @@ sub("		u32 down = hidKeysDown(), held = hidKeysHeld();\n", r'''		u32 down = hidK
 		if (ticks == 60) {
 			if (lv < level_count) shot("level", lv); mark("level", lv);
 			if (++lv <= level_count) stage = lv % level_count, restart = true, ticks = 6;
-			else mark("done", lv), ticks = 1000;
+			else stage = 0, ticks = 1000;
 		}
+		// the tunnel out, then the subway disconnecting
+		if (ticks == 1005) story_open(5), at = STORY;
+		if (ticks == 1050) shot("tun", 0);
+		if (ticks == 1120) shot("tun", 1);
+		if (ticks == 1400) at = PLAYING, stage = 4, restart = true;
+		if (ticks == 1460) crt = 0, bye = 7.2f;
+		if (ticks == 1466) shot("bye", 0), bye = 10;
+		if (ticks == 1472) shot("bye", 1), bye = 19;
+		if (ticks == 1478) shot("bye", 2), mark("done", lv);
 ''')
 open(p, 'w').write(s)

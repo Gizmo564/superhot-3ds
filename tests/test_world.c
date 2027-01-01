@@ -221,7 +221,7 @@ int main(int argc, char **argv) {
 	}
 
 	{ // endless: they come back once all are down; challenge rules stop you taking things
-		game_rules(true, CH_HANDS);
+		game_rules(true, 1u << MOD_NOPICKUP);
 		game_reset(FOES_PISTOLS);
 		int all = game_enemies_left();
 		game_stress();
@@ -229,7 +229,7 @@ int main(int argc, char **argv) {
 		game_update(1.0f / 60, 1.0f / 60, feet, eye, (float[3]){0, 0, -1});
 		CHECK(game_enemies_left() == all && !game_ending() && game_kills() >= all, "endless: %d back of %d, %d down", game_enemies_left(), all, game_kills());
 		CHECK(game_player()->held == IT_FIST && !game_take(head, (float[3]){0, 0, -1}), "bare hands takes nothing");
-		game_rules(false, CH_NONE);
+		game_rules(false, 0);
 	}
 
 	{ // replay: a run is kept and shown again

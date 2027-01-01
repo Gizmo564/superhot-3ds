@@ -1,0 +1,19 @@
+#!/bin/sh
+# the game's credits track (Credits.cs plays psyPawlowaAudio3 once) into romfs/snd. Run from port/.
+set -e
+mkdir -p ../build
+cc -O2 tools/music.c -lm -o ../build/music
+ffmpeg -v error -i ../ExportedProject/Assets/Resources/music/psyPawlowaAudio3.ogg -ac 2 -ar 22050 -f s16le - | ../build/music romfs/snd/credits
+
+# the tunnels and the disconnect endings, from the game's own sounds and timings
+S=../ExportedProject/Assets/Resources/sounds/source
+make_track() { out=$1; shift; ffmpeg -v error "$@" -ac 2 -ar 22050 -f s16le - | ../build/music romfs/snd/$out; }
+make_track tunnelin -i $S/R_Tunnel_4.ogg -i $S/MorphStart.ogg -filter_complex \
+  '[1]adelay=6000:all=1[b];[0][b]amix=inputs=2:duration=longest:normalize=0,atrim=0:8'
+make_track tunnelout -i $S/R_Tunnel_6.ogg -af 'atrim=0:4.5,afade=t=out:st=3:d=1.5'
+# subway and alley: the hum swells, two glitches around the red box, then the disconnect
+for n in 4 1; do
+make_track bye$n -stream_loop -1 -i $S/DisconnectLooping.ogg -i $S/R_Glitch_0.wav -i $S/R_Glitch_0.wav -i $S/R_Disconnecting_$n.ogg \
+  -filter_complex "[0]atrim=0:18,volume='0.5*if(lt(t,5),t/5,if(lt(t,7.2),1,if(lt(t,8.2),8.2-t,if(lt(t,12.5),0,if(lt(t,13),(t-12.5)*2,if(lt(t,14.5),1,max(0,(17.5-t)/3)))))))':eval=frame[h];[1]adelay=7000:all=1[a];[2]adelay=12400:all=1[b];[3]adelay=14500:all=1,volume=0.5[c];[h][a][b][c]amix=inputs=4:duration=longest:normalize=0,atrim=0:23.5"
+done
+make_track bye2 -i $S/R_Disconnecting_2.ogg -af 'volume=0.5,adelay=700:all=1,atrim=0:7'

@@ -1,6 +1,7 @@
 #include "gametext.h"
 #include "story.h"
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,7 @@ static char cmd, arg[MAX_TEXT], refusal[64];
 static float t, refused;
 static bool chat;
 static char **roll; // the credits
+static FILE *tunnel;
 static int nroll;
 
 static char *load(const char *path) {
@@ -80,6 +82,29 @@ static void run(Line *l, float dt) {
 	while (l->shown < l->n && l->clock >= l->wait[l->shown]) l->clock -= l->wait[l->shown], l->shown++;
 }
 
+// the game's fly through its ASCII tunnel: a piece of its recording, along its own curve
+#define CELLS (64 * 24)
+static bool draw_tunnel(float time, bool out) {
+	static u8 frame[CELLS];
+	float length = out ? 3 : 6, p = fminf(1, time / length);
+	// the curves are Unity's: ends 0 and 1, with these slopes
+	float m0 = out ? 2 : 0.04f, m1 = out ? 0 : 2, p2 = p * p, p3 = p2 * p;
+	float along = (p3 - 2 * p2 + p) * m0 + (3 * p2 - 2 * p3) + (p3 - p2) * m1;
+	float at = out ? 0.9f * 1546 - 1547 * (0.9f - 0.588f) * along : 1547 * (0.565f + (0.89f - 0.565f) * along);
+	if (!tunnel) tunnel = fopen("romfs:/story/tunnel.bin", "rb");
+	if (!tunnel) return true;
+	fseek(tunnel, ((int)at - 874) * CELLS, SEEK_SET);
+	if (fread(frame, CELLS, 1, tunnel) == 1)
+		for (int j = 0; j < 24; j++)
+			for (int i = 0; i < 64; i++) {
+				u32 v = frame[j * 64 + i] * 7 / 8; // the game's dithered block is a little darker than solid
+				if (v) ui_fill(i * 400 / 64, j * 10, (i + 1) * 400 / 64 - i * 400 / 64, 10, v | v << 8 | v << 16);
+			}
+	// going in ends in a white flash
+	if (!out && time > length) ui_fill(0, 0, 400, 240, 0xFFFFFF);
+	return time > length + (out ? 0 : 0.25f);
+}
+
 static Said *say(char who, const char *words) {
 	if (nsaid == MAX_SAID) memmove(said, said + 1, sizeof said - sizeof said[0]), nsaid--;
 	Said *s = &said[nsaid++];
@@ -114,6 +139,9 @@ static void next(void) {
 				at = e + 1;
 			}
 		}
+		if (letter == 'D') music_start("credits");
+		else if (letter == 'H') music_start(strcmp(arg, "out") ? "tunnelin" : "tunnelout");
+		else music_stop();
 		cmd = letter;
 		if (letter == 'T' || letter == 'M' || letter == 'P' || letter == 'R') say(letter, arg);
 		if (letter == 'O' && nsaid) { // your words turn red, then become something else
@@ -271,7 +299,11 @@ int story_step(u32 down, float dt) {
 
 	if (refused > 0 && !chat) refused = 0;
 	ui_begin(GFX_TOP);
-	if (cmd == 'D') {
+	if (cmd == 'H') {
+		on = draw_tunnel(t, !strcmp(arg, "out")) || (t > 0.5f && (down & KEY_A));
+		if (on) { if (tunnel) fclose(tunnel), tunnel = NULL; }
+		small = "A to skip";
+	} else if (cmd == 'D') {
 		// the credits roll up; A hurries them
 		float row = (t - 2) * 3;
 		int first = row > 0 ? (int)row : 0;
@@ -378,9 +410,9 @@ int story_step(u32 down, float dt) {
 		small = "A to finish";
 		break;
 	}
-	case 'E': ui_end(); return STORY_MENU;
-	case 0: ui_end(); return STORY_LEVEL;
-	case 'B': case 'D': break; // drawn above, which also says when they are over
+	case 'E': music_stop(); ui_end(); return STORY_MENU;
+	case 0: music_stop(); ui_end(); return STORY_LEVEL;
+	case 'B': case 'D': case 'H': break; // drawn above, which also says when they are over
 	default: on = true;
 	}
 	ui_end();

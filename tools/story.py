@@ -93,6 +93,11 @@ if __name__ == '__main__':
             waiting.setdefault(len(seen), []).extend(lines)
         elif os.path.isdir('../build/levels/' + re.sub(r'\W+', '_', where)) and where not in seen:
             seen.append(where)
+    # the tunnels: in after the opening chat, and out after the levels that disconnect you
+    waiting[0] = waiting[0] + ['H in']
+    for after in ('LetelTest#54', 'TirAlley', 'hallOfFame'):  # LoadNextLevelWithTunnelsWithoutScramble
+        at = next(i for i, w in enumerate(seen) if w.startswith(after)) + 1
+        waiting[at] = ['H out'] + waiting.get(at, [])
     for at, lines in waiting.items():
         open(OUT + '%02d.txt' % at, 'w').write('\n'.join(lines) + '\n')
         print(at, len(lines), ''.join(l[0] for l in lines[:40] if l))

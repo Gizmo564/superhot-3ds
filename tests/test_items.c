@@ -249,6 +249,24 @@ int main(int argc, char **argv) {
 		break;
 	}
 
+	// Bullet.HandleCollision: a bullet breaks what lies or flies in its way
+	game_loadout(IT_PISTOL, false, feet, 0);
+	game_reset(FOES_OFF);
+	{
+		float me[3] = {feet[0], feet[1] + eye, feet[2]}, d[3] = {0, 0, -1};
+		for (int a = 0; a < 16; a++) {
+			d[0] = cosf(a * 0.3927f); d[2] = sinf(a * 0.3927f);
+			if (world_ray(me, d, 6, 0) >= 6) break;
+		}
+		float p[3] = {me[0] + d[0] * 3, me[1] - 0.06f, me[2] + d[2] * 3};
+		game_place_item(IT_BOTTLE, p); // placed on the floor: aim down at it
+		float low[3] = {d[0] * 3, g - me[1] + 0.06f, d[2] * 3}, len = sqrtf(low[0] * low[0] + low[1] * low[1] + low[2] * low[2]);
+		for (int k = 0; k < 3; k++) low[k] /= len;
+		game_attack(me, low);
+		for (int i = 0; i < 90; i++) game_update(dt, dt, feet, eye, d), game_hands(dt, me, d);
+		CHECK(game_item_count(IT_BOTTLE) == 0, "a shot breaks a bottle on the floor");
+	}
+
 	// every kind of enemy attacks you
 	for (int mode = FOES_FISTS; mode < FOES_COUNT; mode++) {
 		game_loadout(IT_FIST, false, feet, 0);

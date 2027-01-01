@@ -97,10 +97,12 @@ int main(int argc, char **argv) {
 		for (int s = 0; s < 60; s++) game_update(1.0f / 60, 1.0f / 60, away, 1.6f, ahead);
 		CHECK(!game_enemies_left(), "%d enemies never came", game_enemies_left());
 		CHECK(most <= MAX_ENEMIES, "%d at once", most);
-		CHECK(game_ending() >= 0 && game_prize(), "no pyramid");
-		const float *prize = game_prize();
-		float feet[3] = {prize[0], prize[1] - 1.1f, prize[2]};
-		CHECK(game_grab(feet, ahead), "pyramid cannot be taken");
+		if (level != 29) { // the last scene has no pyramid: the head shot ends the game (test_ending)
+			CHECK(game_ending() >= 0 && game_prize(), "no pyramid");
+			const float *prize = game_prize();
+			float feet[3] = {prize[0], prize[1] - 1.1f, prize[2]};
+			CHECK(game_grab(feet, ahead), "pyramid cannot be taken");
+		}
 		printf("%2d %-14s %2u enemies in %d turns, %d at most, %d with no floor under them, %d items, gates %.0f\n",
 		       level + 1, name, ns, waves, most, floating, game_items((ItemDraw[MAX_ITEM_DRAWS]){{0}}), game_doors());
 		free(tris);

@@ -68,7 +68,7 @@ class Scene:
             self.docs[head.split('&')[1].split()[0]] = (int(head.split()[0]), body)
         self.parts = {}                 # game object -> {class id: component id}
         for i, (t, b) in self.docs.items():
-            if t in (4, 224, 23, 33):
+            if t in (4, 224, 23, 33, 95, 111):
                 self.parts.setdefault(ref(b, 'm_GameObject'), {})[4 if t == 224 else t] = i
         self.cache = {}
 
@@ -180,6 +180,52 @@ def movers(sc):
             move = {k: 0.0 for k in ('rotateX', 'rotateY', 'rotateZ', 'moveX', 'moveZ')}
             out.append((f.group(1), dict(move, moveY=-4.0, world=True)))
     return [(go, move) for go, move in out if go not in departing(sc)]
+
+
+def rides(sc):
+    """The subway train: its Animation plays TrainRideIn as the level starts. The port moves it itself."""
+    return [go for go, c in sc.parts.items() if 111 in c and '60651a10d2b5ada47b5464301d3e9b54' in sc.text(c[111])]
+
+
+# vehicles that drive in as the level starts (Animator, object name, clip)
+DRIVES = {'TirAlley': ('AnimatedTrack', 'TrackAnimation'), 'bunnyJump': ('Prezydent w garazu', 'bunnyJumpMadMax')}
+DRIVE_KEYS = 9
+
+
+def curve(text, section):
+    """The keys of a clip's first curve in a section: (times, values)."""
+    body = text[text.index('  %s:' % section):]
+    body = body[:body.index('    path:')]
+    keys = re.findall(r'time: (\S+)\s+value: \{([^}]*)\}', body)
+    return (np.array([float(t) for t, _ in keys]),
+            np.array([[float(x.split(':')[1]) for x in v.split(',')] for _, v in keys]))
+
+
+def drive(sc, assets):
+    """A vehicle's run as (game object, seconds, [x, z, yaw] relative to where it stops). Stands it where it stops."""
+    if sc.scene_name not in DRIVES:
+        return None
+    name, clip = DRIVES[sc.scene_name]
+    go = next(g for g in sc.parts if sc.name(g) == name)
+    text = open(os.path.join(assets, 'AnimationClip', clip + '.anim')).read()
+    pt, pos = curve(text, 'm_PositionCurves')
+    rt, rot = curve(text, 'm_RotationCurves')
+    span = pt[-1]
+    turn = np.unwrap(2 * np.arctan2(rot[:, 1], rot[:, 3]))
+    keys = []
+    for t in np.linspace(0, span, DRIVE_KEYS):
+        p = np.array([np.interp(t, pt, pos[:, k]) for k in range(3)]) * MIRROR
+        keys.append((p[0] - pos[-1, 0], p[2] + pos[-1, 2], -(np.interp(t, rt, turn) - turn[-1])))
+    # stand it at the end of its run, so that its mesh and what you bump into are there
+    T = sc.transform(go)
+    sc.cache.clear()
+    y = turn[-1]
+    M = np.eye(4)
+    M[:3, :3] = np.array([[np.cos(y), 0, np.sin(y)], [0, 1, 0], [-np.sin(y), 0, np.cos(y)]]) \
+        * np.array(vec(sc.text(T), 'm_LocalScale'))
+    M[:3, 3] = pos[-1]
+    sc.cache[T] = M
+    return go, float(span), keys
 
 
 def departing(sc):
@@ -666,7 +712,11 @@ def start_of(sc):
 def convert(name, out, bake=True):
     sc = Scene(name)
     os.makedirs(out, exist_ok=True)
-    moving = movers(sc)
+    ride = rides(sc)
+    run = drive(sc, ASSETS)
+    moving = movers(sc) + [(go, {'rotateY': 0.0}) for go in ride + ([run[0]] if run else [])]
+    riding = [k for k, (go, _) in enumerate(moving) if go in ride]
+    driving = [k for k, (go, _) in enumerate(moving) if run and go == run[0]]
     script, fields, code = flow(sc)
     gone = broken_at_start(sc, fields, code) | departing(sc)
     panes = [go for go in panes_of(sc) if go not in gone]
@@ -681,7 +731,8 @@ def convert(name, out, bake=True):
     if len(glass) > MAX_PANES:
         warnings.append('%d panes of glass; the game holds %d' % (len(glass), MAX_PANES))
         glass = glass[:MAX_PANES]
-    doors = F[(D >= 0) & (D < 100)]
+    parked = F[np.isin(D, driving)]                            # solid where it pulls up
+    doors = F[(D >= 0) & (D < 100) & ~np.isin(D, riding + driving)]  # nothing bumps into a passing train
     shade = shade_of(V, static)
     centre = V[static].mean(1)
     lights = []
@@ -697,9 +748,9 @@ def convert(name, out, bake=True):
         o.write(struct.pack('<4sI4f', b'LVL1', len(chunks), *start, yaw) + b''.join(chunks))
     with open(out + '/coll.bin', 'wb') as o:
         # glass, then everything solid, then the doors
-        solid = sum(len(g) for g in glass) + len(static)
+        solid = sum(len(g) for g in glass) + len(static) + len(parked)
         o.write(struct.pack('<II', solid + len(doors), solid))
-        o.write(V[np.vstack([*glass, static, doors])].astype('<f4').tobytes())
+        o.write(V[np.vstack([*glass, static, parked, doors])].astype('<f4').tobytes())
     with open(out + '/glass.bin', 'wb') as o:
         o.write(struct.pack('<I', len(glass)))
         first = 0
@@ -738,6 +789,11 @@ def convert(name, out, bake=True):
             o.write('camp %.3f %.3f %.3f\n' % tuple(pos))
         for kind, pos, obj in lying:
             o.write('item %s %.3f %.3f %.3f %s\n' % (kind, *pos, obj))
+        for k in riding:
+            o.write('ride %d\n' % sum((D == j).any() for j in range(k)))
+        for k in driving:
+            o.write('drive %d %.3f %s\n' % (sum((D == j).any() for j in range(k)), run[1],
+                                            ' '.join('%.2f %.2f %.3f' % key for key in run[2])))
         for go, move in moving:
             o.write('mover %s %g\n' % (sc.name(go), move['rotateY']))
         if any(move.get('world') for _, move in moving):

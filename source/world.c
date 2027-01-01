@@ -304,7 +304,6 @@ static bool headshot;          // the last room: only a shot to the head is allo
 static char nohead[48], nothrow[48];
 static const char *nag;        // what to say the next time it is asked
 static float ride_time;        // game seconds since the level began
-static bool swap_story;        // this level's script gives you the body swap
 #define MAX_SEE 32
 static float see[MAX_SEE][6]; // bars: solid to walk into, but the swap aims through them
 static int nsee;
@@ -908,7 +907,6 @@ static int weapon_named(const char *w) {
 #define MAX_LAID (MAX_ITEMS - 16) // leave room for what gets dropped
 bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 	int nfoes = 0;
-	swap_story = false;
 	nsee = 0;
 	memset(pane_door, 0, sizeof pane_door);
 	bool cage = false, later = false;
@@ -941,8 +939,6 @@ bool game_level(FILE *f, const float start[3], float yaw, int *give) {
 				memcpy(level_item[level_nitems++].p, p, sizeof p);
 			} else if (glass) continue;
 			else if (!strncmp(line, "scene CageFight", 15)) cage = true;
-			else if (!strncmp(line, "script ", 7)) // TeleportPower: only these three scripts of ours
-				swap_story = strstr(line, "TheyAreYourTools") || strstr(line, "CezaryFall") || strstr(line, "TowerTop");
 			else if (sscanf(line, "ride %d", &ride) == 1) continue;
 		else if (sscanf(line, "crash %f %f %f %f %f %f %f %f %f", car_hinge, car_hinge + 1, car_lo, car_lo + 1, car_lo + 2, car_hi, car_hi + 1, car_hi + 2, &car_yaw) >= 8) continue;
 			else if (!strncmp(line, "drive ", 6)) {
@@ -1671,7 +1667,7 @@ bool game_swap_ready(void) {
 	if (hit || swap_wait > 0) return false;
 	if (headshot) return false;
 	if (finale) return fstage < LAST_STAGE && !(fstage == 0 && !ftriggered); // the only way through it
-	return swap_rule == 1 || (swap_rule == 0 && swap_story);
+	return swap_rule == 1;
 }
 
 // PlayerActions.Possess: you stand where he stood and look as he looked; he is left where you were, without

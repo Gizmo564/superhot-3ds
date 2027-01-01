@@ -1,3 +1,8 @@
+# 1.0.3
+
+- The body swap is where the game has it: 25FALL to 31LOBBY and 32CORE, and everywhere in endless play. It is no
+  longer given in 99DOG1, 15HOSPIT to 22HACKER, or 32LONGWAY. The hotswitch mod still gives it anywhere.
+
 # 1.0.2
 
 - The body swap now sees through the bars in 30GATE and 05SUBWAY. Version 1.0.0 fixed this in one level only.

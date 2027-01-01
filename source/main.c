@@ -573,7 +573,8 @@ static void calibration_screen(void) {
 
 // ---- drawing ----
 static int uMvp;
-#define SWAP_FROM 12
+// the levels whose scenes in the game hold the body swap (TeleportPower): 25FALL to 31LOBBY, and 32CORE
+static bool swap_level(int stage) { return stage >= 20 && stage <= 28 && stage != 27; }
 static Vtx *dyn;
 static int ndyn;
 static float cam[3], cr[3], cu[3], cf[3];
@@ -1585,10 +1586,10 @@ int main(void) {
 		unsigned mods = settings_mods();
 		game_rules(set.waves, mods);
 #ifdef FAITHFUL
-		// once the story has given you the swap (level 12, TheyAreYourTools) you keep it for the levels after
-		game_swap_rule(HAS(mods, MOD_HOTSWITCH) || (stage >= SWAP_FROM && !set.waves) ? 1 : 0);
+		// endless play has it everywhere, as in the game (HotswitchMod)
+		game_swap_rule(HAS(mods, MOD_HOTSWITCH) || set.waves || swap_level(stage) ? 1 : 0);
 #else
-		game_swap_rule(HAS(mods, MOD_HOTSWITCH) ? 1 : set.swap);
+		game_swap_rule(HAS(mods, MOD_HOTSWITCH) || set.swap == 1 || (set.swap == 0 && swap_level(stage)));
 #endif
 		drawn = set.corners ? &shaded : &level;
 		if (set.waves) save_kills(game_kills());

@@ -408,6 +408,9 @@ def geometry(sc, moving, panes=(), gone=(), only=None):
         if 'm_Enabled: 1' not in renderer:
             skip('hidden')
             continue
+        if '43689a95147b19b4ba39819d7d606cea' in renderer:
+            skip('trigger box')                   # drawn with the Trigger material, which is never seen
+            continue
         W = sc.world(c[4])
         builtin = re.search(r'm_Mesh: \{fileID: (10202|10210), guid: 0000000000000000e', flt)
         if builtin:

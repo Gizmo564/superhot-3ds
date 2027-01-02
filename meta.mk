@@ -1,3 +1,3 @@
 APP_TITLE := Superhot 3DS
-APP_DESCRIPTION := Version 1.1.1
+APP_DESCRIPTION := Version 1.1.2
 APP_AUTHOR := gizmo564

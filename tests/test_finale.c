@@ -51,6 +51,13 @@ int main(int argc, char **argv) {
 	check(world_ground(feet, &y) && y > feet[1] - 0.6f, "with a floor under you");
 	check(game_standing() == 0 && !game_swap_ready(), "nobody there, nothing to jump into yet");
 	float look[3] = {0, 0, 1};
+	float walk[3] = {feet[0], feet[1], feet[2]}, g;
+	for (int i = 0; i < 400 && walk[2] < -18; i++) { // on foot: nothing may shut the corridor
+		world_move(walk, 0, 0.1f);
+		float probe[3] = {walk[0], walk[1] + 0.7f, walk[2]};
+		if (world_ground(probe, &g)) walk[1] = g;
+	}
+	check(walk[2] >= -18, "the corridor can be walked into the fight");
 	feet[2] = -20;
 	game_update(0.02f, 0.02f, feet, 1.6f, look);
 	check(game_phase() == 0 && game_standing() >= 1, "walking on starts it");

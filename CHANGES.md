@@ -1,3 +1,8 @@
+# 1.1.2
+
+- 32CORE can be started: the game's hidden trigger box had been converted into a wall across the corridor,
+  at the very place you have to pass (`tools/untrigger.py`, run after converting).
+
 # 1.1.1
 
 - The text-picture walks no longer show up and down reversed.

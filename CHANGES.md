@@ -1,3 +1,9 @@
+# 1.1.1
+
+- The text-picture walks no longer show up and down reversed.
+- The tops of walls can be stood on, as in the original (`tools/tops.py`, run after converting), in the nine
+  levels whose terminals could not be reached. This brings the 32CORE terminal within reach.
+
 # 1.1.0
 
 - 99DOG1 now follows the original's training tutorial: wait for the signal, walk, stand still. No enemies.

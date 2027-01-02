@@ -1,6 +1,6 @@
 // The piOS screens: main menu, settings pages and what the lower screen shows while you play
 #pragma once
-#define VERSION "1.1.0"
+#define VERSION "1.1.1"
 #include "world.h"
 #define OWN_WEAPON (IT_VASE + 1) // "Start holding": what the level gives you
 #include <3ds.h>

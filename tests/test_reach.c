@@ -7,7 +7,7 @@
 #include <string.h>
 #include "glass.h"
 
-#define MAXN 60000
+#define MAXN 200000
 static float node[MAXN][3];
 static unsigned char seen[1 << 22];
 static int n;
@@ -59,21 +59,23 @@ int main(int argc, char **argv) {
 			add(s);
 			float low = s[1];
 			for (int i = 0; i < n; i++)
-				for (int d = 0; d < 8; d++) {
-					float p[3] = {node[i][0], node[i][1], node[i][2]}, vy = 0, a = d * 6.2832f / 8;
+				for (int d = 0; d < 16; d++) {
+					float p[3] = {node[i][0], node[i][1], node[i][2]}, vy = 0, a = d * 6.2832f / 16;
 					for (int k = 0; k < 8; k++) world_move(p, cosf(a) * 0.07f, sinf(a) * 0.07f), world_fall(p, &vy, 1.0f / 60);
 					for (int k = 0; k < 90 && (vy < -0.5f); k++) world_fall(p, &vy, 1.0f / 60);
-					if (p[1] < s[1] - 14 || fabsf(p[0] - s[0]) > 90 || fabsf(p[2] - s[2]) > 90) continue;
+					if (p[1] < s[1] - 40 || fabsf(p[0] - s[0]) > 90 || fabsf(p[2] - s[2]) > 90) continue;
 					if (p[1] < low) low = p[1];
 					add(p);
-					// and with a running jump
-					float q[3] = {node[i][0], node[i][1], node[i][2]}, up = JUMP_SPEED;
-					if (!world_grounded(q)) continue;
-					for (int k = 0; k < 120 && (k < 2 || !world_grounded(q)); k++) {
-						world_move(q, cosf(a) * WALK_SPEED / 60, sinf(a) * WALK_SPEED / 60);
-						world_fall(q, &up, 1.0f / 60);
+					// and with jumps: standing, walking and running (the game is 1.5 times faster in the air)
+					for (int pace = 0; pace < 3; pace++) {
+						float q[3] = {node[i][0], node[i][1], node[i][2]}, up = JUMP_SPEED, v = WALK_SPEED * 0.75f * pace / 60;
+						if (!world_grounded(q)) break;
+						for (int k = 0; k < 240 && (k < 2 || !world_grounded(q)); k++) {
+							world_move(q, cosf(a) * v, sinf(a) * v);
+							world_fall(q, &up, 1.0f / 60);
+						}
+						if (world_grounded(q) && q[1] > s[1] - 40 && fabsf(q[0] - s[0]) <= 90 && fabsf(q[2] - s[2]) <= 90) add(q);
 					}
-					if (world_grounded(q) && q[1] > s[1] - 14 && fabsf(q[0] - s[0]) <= 90 && fabsf(q[2] - s[2]) <= 90) add(q);
 				}
 			// the level's terminal: somewhere you can walk to within its 2.5 m, with nothing solid in the way
 			snprintf(path, sizeof path, "%s/levels/%02d/level.txt", argv[1], level);

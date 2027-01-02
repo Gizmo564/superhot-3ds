@@ -53,7 +53,7 @@ void ui_cells(const u8 *grid, const u8 *red) {
 		int i = x * 64 / 400;
 		u8 *p = fb + x * 240 * 3; // a column, bottom pixel first
 		for (int j = 239; j >= 0; j--, p += 3) {
-			int y = 239 - j, cell = y / 10 * 64 + i;
+			int y = j, cell = y / 10 * 64 + i; // y down from the top of the screen
 			int v = grid[cell];
 			if ((x & 1) && (y & 1)) v = v * 5 / 8; // the game draws them with its shaded block letter
 			p[0] = p[1] = red[cell] ? v / 4 : v;

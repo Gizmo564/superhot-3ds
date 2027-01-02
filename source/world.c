@@ -1681,6 +1681,13 @@ bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw)
 	Enemy *e = swap_target(eye, fw);
 	if (!e) return false;
 	float mine[3] = {feet[0], feet[1], feet[2]}, my_yaw = atan2f(-fw[0], -fw[2]);
+	// PlayerActions.Possess: your weapon goes with the body you leave, and his leaves your new hands at once, empty
+	int his = e->weapon, kept = me.held;
+	if (!MOD(KATANA)) {
+		e->weapon = is_gun(kept) || sharp(kept) ? kept : IT_FIST; // anything else breaks
+		me.held = IT_FIST; me.ammo = 0; me.anim = -1;
+	}
+	float above = eye[1] - feet[1];
 	memcpy(feet, e->p, 12);
 	*yaw = e->yaw;
 	memcpy(e->p, mine, 12);
@@ -1689,6 +1696,11 @@ bool game_swap(float feet[3], const float eye[3], const float fw[3], float *yaw)
 	shatter(e, away, chest); // the body left behind breaks, and counts
 	swap_wait = 3;
 	emit(SND_PICKUP, feet);
+	if (!MOD(KATANA) && his != IT_FIST) {
+		float from[3] = {feet[0], feet[1] + above, feet[2]}, ahead[3] = {-sinf(*yaw), 0, -cosf(*yaw)};
+		me.held = his; me.model = 0;
+		game_throw(from, ahead);
+	}
 	return true;
 }
 

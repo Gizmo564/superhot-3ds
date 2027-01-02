@@ -1,3 +1,8 @@
+# 1.1.4
+
+- Swapping bodies now treats weapons as the original does: yours stays with the body you leave, and the one
+  from your new body is thrown straight ahead, empty.
+
 # 1.1.3
 
 - 32CORE: two sides of the big pyramid are whole again, and it is red crystal while you can jump into it,

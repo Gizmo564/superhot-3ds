@@ -87,6 +87,15 @@ static void load_level(Level *l, const char *path) {
 	fclose(f);
 }
 
+// 32CORE's pyramid (the last piece, from tools/crystal.py) is red crystal while it can be entered, else concrete
+static void paint_core(Level *l, bool open) {
+	Chunk *c = &l->chunks[l->n - 1];
+	Vtx *v = c->v;
+	if ((v[0].r != v[0].g) == open) return;
+	for (u32 n = 0; n < c->nv; n++) v[n].g = v[n].b = open ? v[n].r / 10 : v[n].r;
+	GSPGPU_FlushDataCache(v, c->nv * sizeof *v);
+}
+
 static float *collTris;
 static void load_collision(const char *path) {
 	FILE *f = fopen(path, "rb");
@@ -1892,6 +1901,7 @@ int main(void) {
 		// 3D draws everything twice: "Lighter 3D" drops the heavy settings while the slider is up
 		bool lite = slider > 0 && set.lite3d;
 		drawn = set.corners && !lite ? &shaded : &level;
+		if (game_core() >= 0) paint_core(set.corners && !lite ? &shaded : &level, game_core());
 		set_view(set.aa && !lite && !(slider > 0 && noAA3d) ? VIEW_AA : set.hires && slider == 0 ? VIEW_WIDE : VIEW_PLAIN);
 		float fwd[3] = {cf[0], cf[1], cf[2]};
 		game_target(cam, fwd);

@@ -1777,7 +1777,12 @@ static float core_ahead(const float *eye, const float *fw) {
 	float to[3] = {fcore[0] - eye[0], fcore[1] - eye[1], fcore[2] - eye[2]}, along = dot(to, fw), off = dot(to, to) - along * along;
 	if (along <= 0 || off > fcore[3] * fcore[3]) return -1;
 	float reach = along - sqrtf(fcore[3] * fcore[3] - off) - 0.2f;
-	if (reach > 0 && world_ray(eye, fw, reach, 0) < reach) return -1;
+	float hit = reach > 0 ? world_ray(eye, fw, reach, 0) : reach;
+	if (hit < reach) { // the pyramid's corners stick out of that ball, and they are the core too
+		float d[3] = {eye[0] + fw[0] * hit - fcore[0], eye[1] + fw[1] * hit - fcore[1], eye[2] + fw[2] * hit - fcore[2]};
+		if (fmaxf(fabsf(d[0]), fmaxf(fabsf(d[1]), fabsf(d[2]))) > fcore[3] + 0.1f) return -1;
+		reach = hit;
+	}
 	return fmaxf(0, reach);
 }
 
@@ -1862,6 +1867,8 @@ bool game_warp(float eye_pos[3], float *yaw, float *pitch) {
 	*yaw = fspot[fstage].yaw; *pitch = fspot[fstage].pitch;
 	return true;
 }
+int game_core(void) { return finale ? fstage < LAST_STAGE : -1; }
+
 bool game_hover(void) { return finale && fstage == 4; }
 int game_phase(void) { return !finale ? -2 : fstage == 0 && !ftriggered ? -1 : fstage; }
 const char *game_hint(void) { // once a fight, after your first kill: where to go

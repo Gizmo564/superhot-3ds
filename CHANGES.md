@@ -1,3 +1,10 @@
+# 1.1.3
+
+- 32CORE: two sides of the big pyramid are whole again, and it is red crystal while you can jump into it,
+  concrete at the end (`tools/crystal.py`, run after converting). Aiming at its corners counts too.
+- 30GATE: walls and floors are the original shapes again, and the fences, cables, trucks, wheels and desks
+  are no longer loose shards (`tools/gate.py`, then `tools/ao.c`). It draws a few thousand more triangles.
+
 # 1.1.2
 
 - 32CORE can be started: the game's hidden trigger box had been converted into a wall across the corridor,

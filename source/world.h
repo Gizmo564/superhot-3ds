@@ -123,6 +123,7 @@ int game_kills(void);
 // body swap: 0 in the levels the story gives it to you, 1 everywhere, 2 never
 void game_swap_rule(int rule);
 bool game_swap_ready(void);
+int game_core(void); // the last level's crystal: 1 it can be entered, 0 it cannot, -1 not that level
 // 0 nothing, 1 an enemy, 2 the core; at: where the sight meets it, body: its middle
 int game_swap_aim(const float eye[3], const float fw[3], float at[3], float body[3]);
 // trade places with the enemy under the crosshair: feet and yaw become his, he gets yours, unarmed and reeling

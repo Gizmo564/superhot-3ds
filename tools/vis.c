@@ -338,9 +338,18 @@ int main(int argc, char **argv) {
 	uint32_t (*cellrow)[9] = calloc(ncells, sizeof *cellrow);
 	for (int i = 0, c = -1; i < nspot; i++)
 		if (!i || spot[i].key != spot[i - 1].key) cellrow[++c][0] = spot[i].key, memcpy(cellrow[c] + 5, orphans, 16);
-	for (int i = 0; i < nspot; i++) {
+	srand(2);
+	for (int i = 0, extra = 0; i < nspot || (nspot && extra < 6000); i < nspot ? i++ : extra++) {
+		float eye[3]; // every spot, then places picked at random in between them
+		if (i < nspot)
+			memcpy(eye, spot[i].p, 12);
+		else {
+			const Spot *a = &spot[rand() % nspot];
+			for (int k = 0; k < 3; k++) eye[k] = a->p[k] + (rand() % 161 - 80) / 100.f * (k == 1 ? 0.5f : 1);
+			if (blocked(&full, a->p, eye)) continue;
+		}
 		memset(seen, 0, full.nt);
-		look(&full, spot[i].p, seen, NULL);
+		look(&full, eye, seen, NULL);
 		uint32_t row[9] = {0};
 		for (int t = 0; t < full.nt; t++)
 			if (seen[t]) {
@@ -349,8 +358,8 @@ int main(int argc, char **argv) {
 				for (int k = 0; k < 4; k++) row[5 + k] |= into[t][k];
 			}
 		for (int n = 0; n < 27; n++) { // it counts for the cells next door too, if it is near them
-			float p[3] = {spot[i].p[0] + (n % 3 - 1) * MARGIN, spot[i].p[1] + (n / 3 % 3 - 1) * MARGIN / 2,
-			              spot[i].p[2] + (n / 9 - 1) * MARGIN};
+			float p[3] = {eye[0] + (n % 3 - 1) * MARGIN, eye[1] + (n / 3 % 3 - 1) * MARGIN / 2,
+			              eye[2] + (n / 9 - 1) * MARGIN};
 			uint32_t key = key_of(p);
 			int from = 0, to = ncells;
 			while (from < to) {

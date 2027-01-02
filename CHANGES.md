@@ -1,3 +1,6 @@
+# 1.2.1
+- Skip hidden walls: checks many more viewpoints, so fewer pieces can drop out of view.
+
 # 1.2.0
 
 - Parts of a level that walls hide from where you stand are no longer drawn. What can be seen from each

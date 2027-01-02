@@ -1,3 +1,9 @@
+# 1.2.0
+
+- Parts of a level that walls hide from where you stand are no longer drawn. What can be seen from each
+  spot is worked out ahead (`tools/vis.c`, run after every tool that edits a level). Settings, Graphics,
+  "Skip hidden walls" turns it off to compare.
+
 # 1.1.4
 
 - Swapping bodies now treats weapons as the original does: yours stays with the body you leave, and the one

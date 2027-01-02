@@ -1,6 +1,6 @@
 // The piOS screens: main menu, settings pages and what the lower screen shows while you play
 #pragma once
-#define VERSION "1.1.4"
+#define VERSION "1.2.0"
 #include "world.h"
 #define OWN_WEAPON (IT_VASE + 1) // "Start holding": what the level gives you
 #include <3ds.h>
@@ -27,6 +27,7 @@ typedef struct {
 	int chal, mod[MOD_COUNT];           // added in 0.16.0: challenge, and modifiers switched on by hand
 	int jump;   // added in 0.17.0: 0 D-pad up, 1 B, 2 bottom screen, 3 auto-hop, 4 L
 	int quick, cap30, devkit, nospin; // added in 1.0.0: quick continue, 30 fps cap, DEV page unlocked
+	int drawall;                      // added in 1.2.0: draw what walls hide too
 } Settings;
 extern Settings set;
 

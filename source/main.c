@@ -459,6 +459,40 @@ static void load_spin(const char *path) {
 	fclose(f);
 }
 
+// vis.bin (tools/vis.c): from each 3 m cell of the floor, which pieces of the rooms can be seen at all
+typedef struct { u32 key, mask[2][4]; } Cell; // mask: level_full's pieces, level_ao's
+static Cell *cells;
+static u32 ncells, vis_pieces[2];
+static int vis_stage = -1;
+
+static void load_vis(const char *path) {
+	free(cells);
+	cells = NULL;
+	ncells = 0;
+	vis_stage = loaded;
+	FILE *f = fopen(path, "rb");
+	char magic[4];
+	if (f && fread(magic, 1, 4, f) == 4 && !memcmp(magic, "VIS1", 4) && fread(vis_pieces, 4, 2, f) == 2 && fread(&ncells, 4, 1, f) == 1) {
+		cells = malloc(ncells * sizeof *cells);
+		if (!cells || fread(cells, sizeof *cells, ncells, f) != ncells) ncells = 0;
+	}
+	if (f) fclose(f);
+}
+
+// the pieces worth drawing from where the camera is, or NULL: all of them
+static const u32 *visible(const float *eye, int which, u32 pieces) {
+	if (set.drawall || vis_stage != loaded || vis_pieces[which] != pieces) return NULL;
+	u32 key = 0;
+	for (int k = 0; k < 3; k++) key = key << 10 | (u32)((int)floorf(eye[k] / 3.0f) + 512);
+	u32 from = 0, to = ncells;
+	while (from < to) {
+		u32 mid = (from + to) / 2;
+		if (cells[mid].key < key) from = mid + 1;
+		else to = mid;
+	}
+	return from < ncells && cells[from].key == key ? cells[from].mask[which] : NULL;
+}
+
 static void load_stage(int which) {
 	walk_forget();
 	free_level(&level);
@@ -467,6 +501,7 @@ static void load_stage(int which) {
 	loaded = which;
 	load_level(&level, in_stage("level_full.bin"));
 	load_level(&shaded, in_stage("level_ao.bin"));
+	load_vis(in_stage("vis.bin"));
 	if (level.n > MAX_CHUNKS || shaded.n > MAX_CHUNKS) die("level too large");
 	load_collision(in_stage("coll.bin"));
 	load_glass(in_stage("glass.bin"));
@@ -1023,8 +1058,10 @@ static void draw_eye(C3D_RenderTarget *target, float iod, float fovy, float tx, 
 	C3D_CullFace(GPU_CULL_BACK_CCW);
 	C3D_FogGasMode(set.haze ? GPU_FOG : GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
 	tris = 0;
+	const u32 *seen = visible(cam, drawn == &shaded, drawn->n);
 	for (u32 n = 0; n < drawn->n; n++) {
 		const Chunk *c = &drawn->chunks[order[n]];
+		if (seen && !(seen[order[n] / 32] >> (order[n] % 32) & 1)) continue;
 		float d[3] = {c->c[0] - cam[0], c->c[1] - cam[1], c->c[2] - cam[2]};
 		float z = d[0] * cf[0] + d[1] * cf[1] + d[2] * cf[2];
 		float x = d[0] * cr[0] + d[1] * cr[1] + d[2] * cr[2];

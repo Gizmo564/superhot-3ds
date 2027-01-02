@@ -150,6 +150,7 @@ static const Row play_rows[] = {
 static const Row gfx_rows[] = {
 	ONOFF_ROW("Battery saver", cap30, "Half the frame rate, 30 at most"),
 	{"Spinning objects", &set.nospin, 2, OFFON, 0, "Fans and turntables turn"},
+	{"Skip hidden walls", &set.drawall, 2, OFFON, 0, "Faster: leaves out unseen parts"},
 	ONOFF_ROW("Lighter 3D", lite3d, "In 3D, skip corners, bloom, AA"),
 	ONOFF_ROW("Anti-aliasing", aa, "Heavy: smoother edges"),
 	ONOFF_ROW("Sharp 2D (800 wide)", hires, "Only with 3D off, not with AA"),
